@@ -1,4 +1,4 @@
-import { formatPersonality } from "./ai-gateway.ts";
+import { withPromptCards } from "../_shared/section-writes.ts";
 import { verifyBrandKitAccess } from "./brand-access.ts";
 import { ACCESS_DENIED_RECOVERY, toolError } from "./tool-errors.ts";
 import { validateUuidParam } from "./validation.ts";
@@ -33,7 +33,7 @@ export async function executePrompt(promptName: string, args: Record<string, str
             role: "user",
             content: {
               type: "text",
-              text: `A social profile scrape was started in the background for brand kit ${brandKitId} via request_social_profile_scrape. It usually finishes within ~45 seconds.\n\nInstructions:\n1. Do NOT block — keep helping the user with other things in the meantime.\n2. After about 90 seconds have passed, call get_brand_kit_social_profiles(brand_kit_id: "${brandKitId}").\n3. Check the relevant profile's "status": if it is "active", the scrape succeeded — read the populated fields. If still "pending", wait a little longer and check again. If "error", tell the user the scrape failed and offer to retry.\n4. Do not call request_social_profile_scrape again for the same profile while one is still pending.`,
+              text: `A social profile scrape was started in the background for brand kit ${brandKitId} via scrape_source (source: "social_profile"). It usually finishes within a minute.\n\nInstructions:\n1. Do not block: keep helping the user with other things in the meantime.\n2. After about 60 seconds, call get_source_content(brand_kit_id: "${brandKitId}", source: "scrape_runs", id: <the scrape_run_id the scrape returned>).\n3. If its status is "succeeded", read the profile with get_brand_kit(sections: ["social_profiles"]) and the posts with get_source_content(source: "social_posts"). If it is still running, check again a little later. If it failed, tell the user and offer to retry.\n4. Do not start another scrape of the same profile while one is still running.`,
             },
           },
         ],
@@ -55,7 +55,7 @@ export async function executePrompt(promptName: string, args: Record<string, str
         supabaseAdmin.from('brand_kit_governance').select('behavioral_constraints, writing_constraints').eq('brand_kit_id', brandKitId).maybeSingle(),
       ]);
 
-      const resolvedPersonality = personality ? formatPersonality(personality) : null;
+      const resolvedPersonality = personality ? withPromptCards("brand_kit_personality", personality) : null;
 
       return {
         messages: [
@@ -63,7 +63,7 @@ export async function executePrompt(promptName: string, args: Record<string, str
             role: "user",
             content: {
               type: "text",
-              text: `You are a brand voice analyst. Evaluate the following text against this brand's voice guidelines and provide detailed feedback.\n\n## Brand Voice Guidelines\n\n### Expression & Tone\n${JSON.stringify(expression, null, 2)}\n\n### Personality\n${JSON.stringify(resolvedPersonality, null, 2)}\n\n### Governance Constraints\n${JSON.stringify(governance, null, 2)}\n\n## Text to Evaluate\n${text}\n\n## Instructions\n1. Rate overall brand voice alignment (1-10)\n2. Identify specific phrases that align well with the brand voice\n3. Identify phrases that deviate from the brand voice\n4. Provide specific rewrite suggestions for misaligned sections\n5. Check for governance constraint violations`,
+              text: `You are a brand voice analyst. Evaluate the following text against this brand's voice guidelines and provide detailed feedback.\n\n## Brand Voice Guidelines\n\n### Expression & Tone\n${JSON.stringify(withPromptCards("brand_kit_expression", expression), null, 2)}\n\n### Personality\n${JSON.stringify(resolvedPersonality, null, 2)}\n\n### Governance Constraints\n${JSON.stringify(withPromptCards("brand_kit_governance", governance), null, 2)}\n\n## Text to Evaluate\n${text}\n\n## Instructions\n1. Rate overall brand voice alignment (1-10)\n2. Identify specific phrases that align well with the brand voice\n3. Identify phrases that deviate from the brand voice\n4. Provide specific rewrite suggestions for misaligned sections\n5. Check for governance constraint violations`,
             },
           },
         ],
@@ -84,10 +84,16 @@ export async function executePrompt(promptName: string, args: Record<string, str
         supabaseAdmin.from('brand_kit_expression').select('*').eq('brand_kit_id', brandKitId).maybeSingle(),
         supabaseAdmin.from('brand_kit_personality').select('*').eq('brand_kit_id', brandKitId).maybeSingle(),
         supabaseAdmin.from('brand_kit_governance').select('*').eq('brand_kit_id', brandKitId).maybeSingle(),
-        supabaseAdmin.from('brand_kit_target_audience').select('persona_name, persona_type, demographics, psychographics').eq('brand_kit_id', brandKitId),
+        // No `psychographics` column exists; selecting it failed the query and sent
+        // a null audience on every run. These are the fields that carry the same meaning.
+        supabaseAdmin.from('brand_kit_target_audience')
+          .select('persona_name, persona_type, persona_title, demographics, core_motivation, goals_motivations, frustrations_pain_points, values_beliefs')
+          .eq('brand_kit_id', brandKitId)
+          .is('archived_at', null)
+          .eq('exclude_from_agent_context', false),
       ]);
 
-      const resolvedPersonality = personality ? formatPersonality(personality) : null;
+      const resolvedPersonality = personality ? withPromptCards("brand_kit_personality", personality) : null;
 
       return {
         messages: [
@@ -95,7 +101,7 @@ export async function executePrompt(promptName: string, args: Record<string, str
             role: "user",
             content: {
               type: "text",
-              text: `You are a brand copywriter for "${bk?.name || 'this brand'}". Generate on-brand marketing copy.\n\n## Brand Context\n- Name: ${bk?.name || ''}\n- Tagline: ${bk?.tagline || ''}\n- Voice: ${bk?.brand_voice || ''}\n\n## Tone & Expression\n${JSON.stringify(expression, null, 2)}\n\n## Personality\n${JSON.stringify(resolvedPersonality, null, 2)}\n\n## Governance Rules\n${JSON.stringify(governance, null, 2)}\n\n## Target Audience\n${JSON.stringify(audience, null, 2)}\n\n## Request\n- Channel: ${channel}\n- Topic: ${topic}\n\nGenerate 3 copy variations for the ${channel} channel about "${topic}". Each variation should reflect a slightly different aspect of the brand personality while staying within governance constraints. Include appropriate calls to action.`,
+              text: `You are a brand copywriter for "${bk?.name || 'this brand'}". Generate on-brand marketing copy.\n\n## Brand Context\n- Name: ${bk?.name || ''}\n- Tagline: ${bk?.tagline || ''}\n- Voice: ${bk?.brand_voice || ''}\n\n## Tone & Expression\n${JSON.stringify(withPromptCards("brand_kit_expression", expression), null, 2)}\n\n## Personality\n${JSON.stringify(resolvedPersonality, null, 2)}\n\n## Governance Rules\n${JSON.stringify(withPromptCards("brand_kit_governance", governance), null, 2)}\n\n## Target Audience\n${JSON.stringify(audience, null, 2)}\n\n## Request\n- Channel: ${channel}\n- Topic: ${topic}\n\nGenerate 3 copy variations for the ${channel} channel about "${topic}". Each variation should reflect a slightly different aspect of the brand personality while staying within governance constraints. Include appropriate calls to action.`,
             },
           },
         ],
@@ -118,7 +124,7 @@ export async function executePrompt(promptName: string, args: Record<string, str
         supabaseAdmin.from('brand_kit_expression').select('tone_of_voice, tone_dimensions').eq('brand_kit_id', brandKitId).maybeSingle(),
       ]);
 
-      const resolvedPersonality = personality ? formatPersonality(personality) : null;
+      const resolvedPersonality = personality ? withPromptCards("brand_kit_personality", personality) : null;
 
       return {
         messages: [
@@ -126,7 +132,7 @@ export async function executePrompt(promptName: string, args: Record<string, str
             role: "user",
             content: {
               type: "text",
-              text: `You are a brand strategist. Create a brand introduction in the "${format}" format.\n\n## Brand Identity\n- Name: ${bk?.name || ''}\n- Tagline: ${bk?.tagline || ''}\n- Description: ${bk?.description || ''}\n\n## Core Identity\n${JSON.stringify(core, null, 2)}\n\n## Personality\n${JSON.stringify(resolvedPersonality, null, 2)}\n\n## Tone\n${JSON.stringify(expression, null, 2)}\n\n## Format: ${format}\n${format === 'elevator_pitch' ? 'Write a compelling 30-second elevator pitch (2-3 sentences).' : format === 'bio' ? 'Write a professional bio suitable for social media profiles (150-300 characters).' : format === 'about_page' ? 'Write an About page section (2-3 paragraphs) that tells the brand story.' : 'Generate 5 tagline options that capture the brand essence.'}`,
+              text: `You are a brand strategist. Create a brand introduction in the "${format}" format.\n\n## Brand Identity\n- Name: ${bk?.name || ''}\n- Tagline: ${bk?.tagline || ''}\n- Description: ${bk?.description || ''}\n\n## Core Identity\n${JSON.stringify(withPromptCards("brand_kit_core", core), null, 2)}\n\n## Personality\n${JSON.stringify(resolvedPersonality, null, 2)}\n\n## Tone\n${JSON.stringify(withPromptCards("brand_kit_expression", expression), null, 2)}\n\n## Format: ${format}\n${format === 'elevator_pitch' ? 'Write a compelling 30-second elevator pitch (2-3 sentences).' : format === 'bio' ? 'Write a professional bio suitable for social media profiles (150-300 characters).' : format === 'about_page' ? 'Write an About page section (2-3 paragraphs) that tells the brand story.' : 'Generate 5 tagline options that capture the brand essence.'}`,
             },
           },
         ],
@@ -144,8 +150,8 @@ export async function executePrompt(promptName: string, args: Record<string, str
       const [{ data: bk }, { data: core }, { data: competitors }, { data: products }] = await Promise.all([
         supabaseAdmin.from('brand_kits').select('name, tagline, description').eq('id', brandKitId).maybeSingle(),
         supabaseAdmin.from('brand_kit_core').select('mission, vision').eq('brand_kit_id', brandKitId).maybeSingle(),
-        supabaseAdmin.from('brand_kit_competitors').select('name, url, description, tagline, value_propositions, brand_personality, color_scheme').eq('brand_kit_id', brandKitId),
-        supabaseAdmin.from('brand_kit_products').select('name, type, usp, description').eq('brand_kit_id', brandKitId),
+        supabaseAdmin.from('brand_kit_competitors').select('name, url, description, tagline, value_propositions, brand_personality, color_scheme').eq('brand_kit_id', brandKitId).is('archived_at', null).eq('exclude_from_agent_context', false),
+        supabaseAdmin.from('brand_kit_products').select('name, type, usp, description').eq('brand_kit_id', brandKitId).is('archived_at', null).eq('exclude_from_agent_context', false),
       ]);
 
       return {
@@ -172,7 +178,10 @@ export async function executePrompt(promptName: string, args: Record<string, str
       const { data: audience } = await supabaseAdmin
         .from('brand_kit_target_audience')
         .select('*')
-        .eq('brand_kit_id', brandKitId);
+        .eq('brand_kit_id', brandKitId)
+        // Same filter as the read tools: archived or agent-hidden personas stay out.
+        .is('archived_at', null)
+        .eq('exclude_from_agent_context', false);
 
       const filteredAudience = args.persona_name
         ? (audience || []).filter((a: any) => a.persona_name?.toLowerCase().includes(args.persona_name.toLowerCase()))
@@ -180,7 +189,7 @@ export async function executePrompt(promptName: string, args: Record<string, str
 
       const [{ data: bk }, { data: products }] = await Promise.all([
         supabaseAdmin.from('brand_kits').select('name, tagline').eq('id', brandKitId).maybeSingle(),
-        supabaseAdmin.from('brand_kit_products').select('name, type, usp').eq('brand_kit_id', brandKitId),
+        supabaseAdmin.from('brand_kit_products').select('name, type, usp').eq('brand_kit_id', brandKitId).is('archived_at', null).eq('exclude_from_agent_context', false),
       ]);
 
       return {
@@ -231,7 +240,7 @@ Run a structured interview to gather persona information. Follow these rules exa
 2. Keep questions conversational — not clinical or form-like.
 3. After all questions are answered, summarize the full persona in a readable card format.
 4. Ask: "Does this look right? Any corrections before I save it?"
-5. If confirmed: call generate_audience_persona with brand_kit_id "${brandKitId}", persona_name "${personaName}", persona_type "${personaType}", and a detailed description field incorporating all gathered answers.
+5. If confirmed: call manage_audience_persona with action "create", brand_kit_id "${brandKitId}", persona_name "${personaName}", audience_kind "person", and the gathered answers in the matching fields (description, demographics, goals_motivations, frustrations_pain_points, information_sources, buying_behavior). ${personaType === 'b2b' ? 'For a B2B persona, an age, gender or location the user stated is kept only with a source: add claim_provenance entries such as "demographics.location": { status: "known", source_ref: "stated by the user in this interview" }. Never fill one the user did not state. ' : ''}Send dry_run: true first and show the preview.
 6. Do NOT call any write tools until the user explicitly says the summary is correct.
 
 Interview questions (in order):
@@ -283,7 +292,7 @@ Run a structured interview. Ask ONE question at a time. Wait for answers.
 After all questions are answered:
 1. Show a structured summary of the full persona definition
 2. Ask: "Does this look right before I save it?"
-3. Only call generate_ai_persona after explicit user confirmation
+3. Only after explicit user confirmation, call generate_records with kind "ai_persona", name, purpose_type and persist: true (1 credit; dry_run: true first, then confirm: true)
 4. Include all gathered context in the description field
 
 Interview questions (in order):

@@ -5,6 +5,7 @@ import { callAIGateway, formatPersonality } from "../ai-gateway.ts";
 import { dryRunPreview, filterFields, refundTokens, withTimeout } from "../helpers.ts";
 import { wrapWritingConstraintsForWrite } from "../json-helpers.ts";
 import { verifyBrandKitAccess } from "../brand-access.ts";
+import { normalizeStyleForWriteOrError } from "../validation.ts";
 import {
   buildAiPersonaPayload,
   buildAudiencePersonaPayload,
@@ -85,23 +86,52 @@ export const previewHandlers: Record<string, ToolHandler> = {
           if (tone_of_voice !== undefined) expressionData.tone_of_voice = tone_of_voice;
           if (tone_dimensions !== undefined) expressionData.tone_dimensions = tone_dimensions;
           if (voice_archetypes !== undefined) expressionData.voice_archetypes = voice_archetypes;
-          if (verbal_style !== undefined) expressionData.verbal_style = verbal_style;
-          if (visual_style !== undefined) expressionData.visual_style = visual_style;
-          if (preferred_terminology !== undefined) expressionData.preferred_terminology = preferred_terminology;
-
-    
           const hasBrandVoice = brand_voice !== undefined;
-          const hasExpressionData = Object.keys(expressionData).length > 0;
-    
-          if (!hasBrandVoice && !hasExpressionData) {
-            return toolError("At least one field must be provided to preview.", { code: "validation_error", recovery: "Include at least one optional argument (e.g. brand_voice, tone_of_voice)." });
-          }
-    
+
+          // Fetched before the style fields are shaped: the slot merge needs the
+          // stored slots, and a preview that skipped the merge would show the
+          // caller a one-slot result for a write that actually keeps the rest.
           const [{ data: currentExpression }, { data: currentBk }] = await Promise.all([
             supabaseAdmin.from("brand_kit_expression").select("*").eq("brand_kit_id", brand_kit_id).maybeSingle(),
             hasBrandVoice ? supabaseAdmin.from("brand_kits").select("brand_voice").eq("id", brand_kit_id).maybeSingle() : Promise.resolve({ data: null }),
           ]);
-    
+
+          if (tone_dimensions !== undefined) {
+            if (!tone_dimensions || typeof tone_dimensions !== 'object' || Array.isArray(tone_dimensions)) {
+              return toolError('tone_dimensions must be an object of numeric 0–100 values.', { code: 'validation_error' });
+            }
+            const incoming = tone_dimensions as Record<string, unknown>;
+            const keys = ['formality', 'energy', 'warmth', 'confidence', 'complexity', 'humor'];
+            if (Object.entries(incoming).some(([key, value]) => !keys.includes(key) || typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100)) {
+              return toolError('Use formality, energy, warmth, confidence, complexity or humor with numeric values from 0 to 100.', { code: 'validation_error' });
+            }
+            const stored = currentExpression?.tone_dimensions;
+            expressionData.tone_dimensions = { ...(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}), ...incoming };
+          }
+
+          // Preview the value the upsert would actually store, not the raw
+          // payload: styles are slot-normalized and merged over the stored
+          // slots on write, so echoing the input showed a diff that never
+          // matched the result. Rejecting a destructive shape here stops the
+          // preview green-lighting a write that would erase every stored slot.
+          if (verbal_style !== undefined) {
+            const res = normalizeStyleForWriteOrError(verbal_style, "verbal_style", currentExpression?.verbal_style);
+            if (!("value" in res)) return res;
+            expressionData.verbal_style = res.value;
+          }
+          if (visual_style !== undefined) {
+            const res = normalizeStyleForWriteOrError(visual_style, "visual_style", currentExpression?.visual_style);
+            if (!("value" in res)) return res;
+            expressionData.visual_style = res.value;
+          }
+          if (preferred_terminology !== undefined) expressionData.preferred_terminology = preferred_terminology;
+
+          const hasExpressionData = Object.keys(expressionData).length > 0;
+
+          if (!hasBrandVoice && !hasExpressionData) {
+            return toolError("At least one field must be provided to preview.", { code: "validation_error", recovery: "Include at least one optional argument (e.g. brand_voice, tone_of_voice)." });
+          }
+
           const proposed: Record<string, any> = { ...expressionData };
           if (hasBrandVoice) proposed.brand_voice = brand_voice;
           const current = { ...(currentExpression || {}), ...(currentBk ? { brand_voice: currentBk.brand_voice } : {}) };
@@ -134,6 +164,59 @@ export const previewHandlers: Record<string, ToolHandler> = {
           const { data: currentGovernance } = await supabaseAdmin.from("brand_kit_governance").select("*").eq("brand_kit_id", brand_kit_id).maybeSingle();
           return dryRunPreview("brand_kit_governance", currentGovernance || {}, governanceData);
   },
+
+  /**
+   * Competitors were the one major section without a read-only preview, which
+   * made every review of a competitor change look like a write to MCP clients.
+   * Diffs proposed fields against the stored row; never scrapes, never writes.
+   */
+  preview_brand_kit_competitor_update: async (ctx) => {
+    const { args, userId, supabaseAdmin } = ctx;
+    const { brand_kit_id, competitor_id, dry_run: _dryRun, confirm: _confirm, ...fields } = args;
+    if (!brand_kit_id) {
+      return toolError("brand_kit_id is required", { code: "validation_error", recovery: "Pass the UUID returned by list_brand_kits as the brand_kit_id argument." });
+    }
+    const hasAccess = await verifyBrandKitAccess(brand_kit_id, userId, supabaseAdmin);
+    if (!hasAccess) return toolError("Access denied to this brand kit", { code: "access_denied", recovery: ACCESS_DENIED_RECOVERY });
+
+    const allowed = [
+      "name", "url", "logo_url", "description", "short_description", "long_description", "intelligence_notes",
+      "tagline", "value_propositions", "brand_personality", "brand_colors", "fonts", "color_scheme",
+      "design_framework", "social_profiles", "typography", "button_styles", "spacing", "color_roles",
+      "target_icp", "ownership_status", "funding_status", "market_position",
+      "target_market_overlap", "last_verified_at", "pricing_summary", "customer_count_claim", "sources",
+    ];
+    const proposed: Record<string, unknown> = {};
+    for (const key of allowed) {
+      if (fields[key] !== undefined) proposed[key] = fields[key];
+    }
+    if (Object.keys(proposed).length === 0) {
+      return toolError("At least one field must be provided to preview.", { code: "validation_error", recovery: "Include at least one competitor field (e.g. name, url, long_description)." });
+    }
+
+    let current: Record<string, unknown> = {};
+    if (typeof competitor_id === "string" && competitor_id) {
+      const { data: existing } = await supabaseAdmin
+        .from("brand_kit_competitors")
+        .select("*")
+        .eq("id", competitor_id)
+        .eq("brand_kit_id", brand_kit_id)
+        .maybeSingle();
+      if (!existing) return toolError("Competitor not found or does not belong to this brand kit", { code: "not_found" });
+      current = existing;
+    }
+
+    const preview = dryRunPreview("brand_kit_competitors", current, proposed);
+    const enriched = JSON.parse(preview.content[0].text);
+    enriched.message = competitor_id
+      ? "Preview only — no data written. Call update_brand_kit_competitor with confirm: true to commit."
+      : "Preview only — no data written. Call create_brand_kit_competitor with confirm: true to commit.";
+    enriched.next_call = { confirm: true };
+    preview.content[0].text = JSON.stringify(enriched, null, 2);
+    return preview;
+  },
+
+
 
   preview_generate_audience_persona: async (ctx) => {
     const { args, userId, supabaseAdmin, log } = ctx;
@@ -190,8 +273,9 @@ export const previewHandlers: Record<string, ToolHandler> = {
     await log("info", "Starting preview_generate_ai_persona", { name, purpose_type });
     // deno-lint-ignore no-explicit-any
     let generated: any;
+    let governedTerms: string[] = [];
     try {
-      ({ generated } = await generateAiPersonaProposal(supabaseAdmin, {
+      ({ generated, governedTerms } = await generateAiPersonaProposal(supabaseAdmin, {
         brand_kit_id: brand_kit_id as string,
         name: name as string,
         purpose_type: purpose_type as string,
@@ -202,7 +286,7 @@ export const previewHandlers: Record<string, ToolHandler> = {
       return aiGenerationToolError(err);
     }
 
-    const proposed = buildAiPersonaPayload(generated, { name: name as string, purpose_type: purpose_type as string });
+    const proposed = buildAiPersonaPayload(generated, { name: name as string, purpose_type: purpose_type as string, governedTerms });
     await log("info", "preview_generate_ai_persona done", { name });
     return {
       content: [{

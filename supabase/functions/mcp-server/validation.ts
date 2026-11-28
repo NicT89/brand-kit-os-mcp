@@ -1,4 +1,5 @@
 import { ACCESS_DENIED_RECOVERY, MEMBER_MCP_WRITE_DENIED_RECOVERY, toolError } from "./tool-errors.ts";
+import { hasExplicitSlotClear, isDestructiveSlotNormalization, mergeSlotShapeForWrite, normalizeSlotShapeForWrite, type SlotShapePrefix } from "./normalize-slot-shape.ts";
 
 const RFC4122_UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -110,6 +111,21 @@ export async function assertMcpWriteConfirmation(
   let setBy: "brand_kit" | "account" = "account";
 
   const brandKitId = typeof args?.brand_kit_id === "string" ? args.brand_kit_id : null;
+
+  // A confirm_token from approve_write_batch stands in for confirm: true,
+  // once per write, until it expires or its write budget is spent.
+  if (typeof args?.confirm_token === "string" && brandKitId) {
+    const { data: remaining } = await supabaseAdmin.rpc("consume_mcp_write_approval", {
+      _token_hash: await hashConfirmToken(args.confirm_token),
+      _user_id: userId,
+      _brand_kit_id: brandKitId,
+    });
+    if (typeof remaining === "number" && remaining >= 0) return null;
+    return toolError("confirm_token is expired, used up, or belongs to another brand kit.", {
+      code: "confirmation_required",
+      recovery: "Call approve_write_batch again after the user approves the remaining writes, or send confirm: true per write.",
+    });
+  }
   if (brandKitId) {
     const { data: member } = await supabaseAdmin
       .from("brand_kit_members")
@@ -145,6 +161,115 @@ export async function assertMcpWriteConfirmation(
           ? "Re-call this tool with `confirm: true` (and without `dry_run`) after reviewing the dry_run preview. Only the brand kit's owner can change this requirement, under Share → member settings."
           : "Re-call this tool with `confirm: true` (and without `dry_run`) after reviewing the dry_run preview. You can change this under Settings → Preferences → Agent writes.",
       data: { set_by: setBy },
+    },
+  );
+}
+
+
+/**
+ * Effective value of the "require explicit confirmation on MCP writes" setting
+ * (member override, then account default; same precedence as
+ * assertMcpWriteConfirmation). A read failure returns `onError`: false for a
+ * preview annotation (informational), true for batch_call, which fails closed
+ * so an unreadable setting never lets a batch write without confirm: true.
+ */
+export async function mcpWriteConfirmationRequired(
+  args: Record<string, unknown>,
+  userId: string,
+  supabaseAdmin: any,
+  onError = false,
+): Promise<boolean> {
+  try {
+    const brandKitId = typeof args?.brand_kit_id === "string" ? args.brand_kit_id : null;
+    if (brandKitId) {
+      const { data: member } = await supabaseAdmin
+        .from("brand_kit_members")
+        .select("require_mcp_write_confirmation")
+        .eq("brand_kit_id", brandKitId)
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (member && member.require_mcp_write_confirmation !== null) {
+        return member.require_mcp_write_confirmation === true;
+      }
+    }
+    const { data: profile, error } = await supabaseAdmin
+      .from("profiles")
+      .select("require_mcp_write_confirmation")
+      .eq("id", userId)
+      .maybeSingle();
+    if (error) return onError;
+    return profile?.require_mcp_write_confirmation === true;
+  } catch {
+    return onError;
+  }
+}
+
+/** SHA-256 hex of a confirm token; only the hash is stored. */
+export async function hashConfirmToken(token: string): Promise<string> {
+  const bytes = new TextEncoder().encode(token);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Slot template keys, by prefix, quoted back to the caller on a rejected write. */
+const SLOT_TEMPLATE_KEYS: Record<SlotShapePrefix, string> = {
+  verbal_style:
+    "name, use_when, sentence_structure, vocabulary_level, punctuation_style, grammar_preferences, formatting, digital_elements, content_patterns",
+  visual_style:
+    "name, use_when, aesthetic, imagery_guidelines, color_usage, photography, illustration, iconography, layout, graphic_elements, motion",
+};
+
+/**
+ * Normalize a `verbal_style` / `visual_style` payload, refusing the write when
+ * normalization would empty a shape the caller clearly meant to populate.
+ *
+ * Returns the normalized value to store, or a tool error to return verbatim.
+ * See `isDestructiveSlotNormalization` for which payloads are destructive and
+ * why. Both `upsert_brand_kit_expression` and
+ * `preview_brand_kit_expression_update` go through here so the preview cannot
+ * approve a payload the upsert would reject.
+ */
+export function normalizeStyleForWriteOrError(
+  raw: unknown,
+  prefix: SlotShapePrefix,
+  stored?: unknown,
+): { value: Record<string, unknown> } | ReturnType<typeof toolError> {
+  // A non-object payload (a plain string, a number) used to fall through the
+  // normalizer to `{}` and then merge as a deliberate clear — wiping every
+  // stored slot while reporting success. Reject it outright instead.
+  if (raw !== null && (typeof raw !== "object" || Array.isArray(raw))) {
+    return toolError(
+      `${prefix} must be an object keyed by slot, not a ${Array.isArray(raw) ? "array" : typeof raw}. Writing it as received would have erased every stored slot.`,
+      {
+        code: "validation_error",
+        recovery:
+          `Send ${prefix} keyed by slot: { "slot_1": { … } } through { "slot_5": { … } }. ` +
+          `Each slot is a full template with keys: ${SLOT_TEMPLATE_KEYS[prefix]}. ` +
+          `To clear the field entirely send {}.`,
+      },
+    );
+  }
+  const value = normalizeSlotShapeForWrite(raw, prefix);
+  // `hasExplicitSlotClear` must be checked first. `{ "slot_1": null }` is the
+  // documented way to drop one slot, and it normalizes to `{}` — which the
+  // destructive-shape guard cannot distinguish from an unrecognized payload,
+  // so without this the documented clear is rejected before the merge runs.
+  if (hasExplicitSlotClear(raw, prefix) || !isDestructiveSlotNormalization(raw, value)) {
+    // Merge over the stored slots so a single-slot payload cannot erase its
+    // siblings. Callers that omit `stored` get the old replace behaviour, so
+    // passing it is what makes the write non-destructive.
+    return { value: mergeSlotShapeForWrite(stored, raw, prefix) };
+  }
+  return toolError(
+    `${prefix} was sent in a shape this tool does not recognize, so writing it would have erased every stored slot.`,
+    {
+      code: "validation_error",
+      recovery:
+        `Send ${prefix} keyed by slot: { "slot_1": { … } } through { "slot_5": { … } }. ` +
+        `Each slot is a full template with keys: ${SLOT_TEMPLATE_KEYS[prefix]}. ` +
+        `Slots you include are written and slots you omit are kept, so you do not need to resend ` +
+        `the whole object. To drop one stored slot send "slot_N": null; to clear the field ` +
+        `entirely send {}.`,
     },
   );
 }

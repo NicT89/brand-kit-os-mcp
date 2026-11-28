@@ -1,9 +1,29 @@
-export function filterFields(data: unknown, fields?: string[]): unknown {
-  if (!fields || !fields.length || !data) return data;
+export function filterFields(data: unknown, rawFields?: unknown): unknown {
+  const fields = Array.isArray(rawFields)
+    ? rawFields.filter((f): f is string => typeof f === "string")
+    : [];
+  if (!fields.length || !data) return data;
   const out: Record<string, unknown> = {};
   const d = data as Record<string, unknown>;
   for (const f of fields) if (d[f] !== undefined) out[f] = d[f];
   return out;
+}
+
+/**
+ * Requested field names that none of `rows` has, so a typo (or a nested name
+ * such as job_title, which lives inside professional_context) is reported
+ * instead of silently returning `{}` per row. Rows come from `select("*")`,
+ * so every column is a key even when its value is null. With no rows there is
+ * nothing to check against, and nothing to return either.
+ */
+export function unknownFieldNames(rows: unknown[], rawFields?: unknown): { unknown: string[]; valid: string[] } {
+  const fields = Array.isArray(rawFields) ? rawFields.filter((f): f is string => typeof f === "string") : [];
+  const valid = new Set<string>();
+  for (const row of rows) {
+    if (row && typeof row === "object" && !Array.isArray(row)) for (const k of Object.keys(row)) valid.add(k);
+  }
+  if (!fields.length || valid.size === 0) return { unknown: [], valid: [...valid].sort() };
+  return { unknown: fields.filter((f) => !valid.has(f)), valid: [...valid].sort() };
 }
 
 /**
@@ -30,12 +50,29 @@ export function summarizeRawScrape<T extends { raw_scrape_data?: unknown } | nul
   return { ...(payload as Record<string, unknown>), raw_scrape_data: summary } as T;
 }
 
+/** Compact before/after per field, so an approver sees exactly what changes. */
+export function buildFieldDiff(current: unknown, proposed: Record<string, unknown>) {
+  const before = (current && typeof current === "object" ? current : {}) as Record<string, unknown>;
+  const unchanged: string[] = [];
+  const diff: Record<string, { from: unknown; to: unknown }> = {};
+  for (const [field, to] of Object.entries(proposed)) {
+    const from = before[field] ?? null;
+    if (JSON.stringify(from ?? null) === JSON.stringify(to ?? null)) {
+      unchanged.push(field);
+      continue;
+    }
+    diff[field] = { from, to };
+  }
+  return { diff, unchanged };
+}
+
 export function dryRunPreview(
   table: string,
   current: unknown,
   proposed: Record<string, unknown>,
   extra?: Record<string, unknown>,
 ) {
+  const { diff, unchanged } = buildFieldDiff(current, proposed);
   return {
     content: [
       {
@@ -45,6 +82,9 @@ export function dryRunPreview(
             dry_run: true,
             message: "Preview only — no data written. Call again with dry_run: false to commit.",
             table,
+            diff,
+            fields_changed: Object.keys(diff),
+            fields_unchanged: unchanged,
             current_values: current ?? null,
             proposed_changes: proposed,
             fields_to_be_updated: Object.keys(proposed),
@@ -57,6 +97,7 @@ export function dryRunPreview(
     ],
   };
 }
+
 
 
 export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {

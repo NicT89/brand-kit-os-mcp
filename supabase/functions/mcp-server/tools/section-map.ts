@@ -22,6 +22,7 @@ export function buildBrandKitSectionToolMap(): BrandKitSectionToolMap {
       write: ["upsert_brand_kit_core"],
       generate: ["scrape_brand_kit_website"],
     },
+    // Personality is a tab of "Personality & Expressions" in the app; it keeps its own tools.
     personality: {
       read: ["get_brand_kit_personality"],
       preview: ["preview_brand_kit_personality_update"],
@@ -42,6 +43,7 @@ export function buildBrandKitSectionToolMap(): BrandKitSectionToolMap {
     products: {
       read: ["get_brand_kit_products"],
       write: ["create_brand_kit_product", "update_brand_kit_product", "delete_brand_kit_product"],
+      generate: ["scrape_brand_kit_products", "enrich_product_details"],
     },
     audience: {
       read: ["get_brand_kit_audience", "list_persona_field_options"],
@@ -50,14 +52,18 @@ export function buildBrandKitSectionToolMap(): BrandKitSectionToolMap {
       generate: ["generate_audience_persona", "generate_target_audience", "detect_target_audiences", "enrich_audience_persona"],
     },
 
+    partners: {
+      read: ["get_brand_kit_partners"],
+      write: ["create_brand_kit_partner", "update_brand_kit_partner", "delete_brand_kit_partner"],
+    },
     customers: {
-      read: ["get_brand_kit_customers"],
+      read: ["get_brand_kit_customers", "analyze_customer_base", "suggest_lookalike_companies"],
       write: ["create_customer_profile", "update_customer_profile", "delete_customer_profile"],
       generate: ["detect_brand_kit_customers", "scrape_customer_profile", "enrich_company_profile"],
     },
     company_icps: {
       read: ["get_brand_kit_company_icps"],
-      write: ["create_company_icp", "update_company_icp", "delete_company_icp"],
+      write: ["create_company_icp", "update_company_icp", "delete_company_icp", "recompute_fit"],
       generate: ["generate_company_icp", "enrich_company_profile"],
     },
     personas: {
@@ -67,12 +73,21 @@ export function buildBrandKitSectionToolMap(): BrandKitSectionToolMap {
       generate: ["generate_ai_persona"],
     },
     competitors: {
-      read: ["get_brand_kit_competitors"],
-      write: ["create_brand_kit_competitor", "update_brand_kit_competitor", "delete_brand_kit_competitor"],
+      read: ["get_brand_kit_competitors", "list_competitor_suggestions"],
+      preview: ["preview_brand_kit_competitor_update"],
+      write: ["create_brand_kit_competitor", "update_brand_kit_competitor", "delete_brand_kit_competitor", "dismiss_competitor_suggestions"],
+      generate: ["refresh_competitor_intelligence", "enrich_competitor_long_description", "enrich_competitor_icp"],
     },
+
     seo: {
       read: ["get_brand_kit_seo"],
       write: ["upsert_brand_kit_seo"],
+    },
+    content_drafts: {
+      read: ["list_content_drafts"],
+      preview: ["preview_brand_content_draft"],
+      write: ["approve_content_draft"],
+      generate: ["draft_brand_content"],
     },
     expression_examples: {
       read: ["list_expression_examples"],
@@ -80,23 +95,46 @@ export function buildBrandKitSectionToolMap(): BrandKitSectionToolMap {
     },
     logos: {
       read: ["list_logo_assets", "get_logo_asset", "get_brand_kit_logo_assets"],
-      write: ["update_logo_asset", "delete_logo_asset"],
+      write: ["create_logo_asset", "update_logo_asset", "delete_logo_asset"],
     },
     knowledge_files: {
       read: ["list_knowledge_files", "get_knowledge_file"],
-      write: ["upload_knowledge_file", "delete_knowledge_file"],
+      write: ["upload_knowledge_file", "delete_knowledge_file", "create_knowledge_file_upload_url", "update_knowledge_file"],
     },
     root: {
-      read: ["get_agent_briefing", "list_brand_kits", "get_brand_kit", "get_brand_kit_summary", "get_brand_kit_completeness", "get_brand_context_for_agent", "get_write_history"],
+      read: ["get_agent_briefing", "list_brand_kits", "get_brand_kit", "get_brand_kit_summary", "get_brand_kit_completeness", "audit_brand_kit", "get_recommended_next_step", "get_brand_context_for_agent", "get_write_history"],
       write: ["update_brand_kit", "batch_upsert"],
     },
     visuals: {
       read: ["get_brand_kit_visuals"],
       write: ["update_brand_kit_visuals"],
+      generate: ["enrich_color_usage"],
+    },
+    content_library: {
+      read: ["list_content_library", "get_content_library_item", "get_raw_scrape"],
+      generate: ["scrape_content_library"],
     },
     social_profiles: {
       read: ["get_brand_kit_social_profiles"],
       write: ["request_social_profile_scrape"],
+    },
+
+    customer_quotes: {
+      read: ["list_customer_quotes"],
+      write: ["update_customer_quote"],
+    },
+    objections: {
+      read: ["list_objections", "list_objection_library"],
+      write: ["create_objection", "update_objection", "delete_objection", "create_objection_link", "delete_objection_link", "create_objection_evidence"],
+    },
+    // App: governance "Writing & anti-slop" tab (with writing constraints and drift prompts).
+    anti_slop_rules: {
+      read: ["list_anti_slop_rules"],
+      write: ["create_anti_slop_rule", "update_anti_slop_rule", "delete_anti_slop_rule"],
+    },
+    attack_angles: {
+      read: ["list_attack_angles"],
+      write: ["create_attack_angle", "update_attack_angle", "delete_attack_angle"],
     },
 
     archetypes: {

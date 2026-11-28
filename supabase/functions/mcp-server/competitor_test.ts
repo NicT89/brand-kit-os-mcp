@@ -16,7 +16,7 @@ import {
   validateCompetitorOptionalShapes,
   validateCompetitorVisualIdentity,
 } from "./competitor-validation.ts";
-import { tools } from "./tools-catalog.ts";
+import { legacyTools as tools } from "./tools-catalog.ts";
 
 const opts = { sanitizeOps: false, sanitizeResources: false };
 
@@ -53,12 +53,12 @@ Deno.test("update_brand_kit_competitor schema exposes new writable fields", opts
   }
 });
 
-Deno.test("both tool descriptions document the dry_run + confirm contract and include an example payload", opts, () => {
+Deno.test("both tool descriptions document the dry_run + confirm contract and include an example commit", opts, () => {
   for (const name of ["create_brand_kit_competitor", "update_brand_kit_competitor"]) {
     const t = getTool(name);
     assert(t.description.includes("dry_run"), `${name} description should mention dry_run`);
     assert(t.description.includes("confirm: true"), `${name} description should mention confirm: true`);
-    assert(t.description.includes("Example payload"), `${name} description should include an example payload`);
+    assert(t.description.includes("Example commit payload"), `${name} description should include an example commit`);
     assert(
       t.description.includes("social_profiles") &&
         t.description.includes("typography") &&

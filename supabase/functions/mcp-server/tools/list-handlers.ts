@@ -7,6 +7,11 @@ import { GOVERNANCE_PLATFORMS } from "../governance-platforms.ts";
 import { verifyBrandKitAccess } from "../brand-access.ts";
 import { effectiveVocabularies, loadVocabularySnapshot } from "../../_shared/persona-vocabulary.ts";
 import { loadLibraryIndustries } from "./persona-vocabulary-gate.ts";
+import {
+  EXPRESSION_EXAMPLE_CONTEXT_TYPES,
+  EXPRESSION_EXAMPLE_PLATFORMS,
+} from "../expression-example-options.ts";
+
 
 
 const PERSONA_FIELDS = [
@@ -17,6 +22,33 @@ const PERSONA_FIELDS = [
 
 
 export const listHandlers: Record<string, ToolHandler> = {
+  list_expression_example_platforms: () =>
+    Promise.resolve({
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          field: "expression_examples.platform",
+          enforced_by: "database CHECK constraint — any other value is rejected",
+          note: "There is no 'blog' value. Use 'other' for blog and website copy.",
+          options: EXPRESSION_EXAMPLE_PLATFORMS,
+        }, null, 2),
+      }],
+    }),
+
+  list_expression_example_context_types: () =>
+    Promise.resolve({
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          field: "expression_examples.context_type",
+          enforced_by: "database CHECK constraint — any other value is rejected",
+          note: "'headline' and 'cta' are not valid values.",
+          options: EXPRESSION_EXAMPLE_CONTEXT_TYPES,
+        }, null, 2),
+      }],
+    }),
+
+
   list_brand_kits: async (ctx) => {
     const { args, userId, supabaseAdmin, scopes } = ctx;
           const [{ data: owned, error: ownedError }, { data: memberOf }] = await Promise.all([
@@ -249,6 +281,8 @@ export const listHandlers: Record<string, ToolHandler> = {
       .from("brand_kit_personas")
       .select(`id, name, updated_at, ${PERSONA_FIELDS.join(", ")}`)
       .eq("brand_kit_id", brandKitId)
+      .is("archived_at", null)
+      .eq("exclude_from_agent_context", false)
       .order("name", { ascending: true });
     if (error) {
       return toolError(`Database error: ${error.message}`, {

@@ -1,8 +1,11 @@
 import { formatPersonality } from "../ai-gateway.ts";
-import { filterFields } from "../helpers.ts";
+import { filterFields, summarizeRawScrape, unknownFieldNames } from "../helpers.ts";
 import { toolError } from "../tool-errors.ts";
 import { normalizeGovernanceForRead } from "../json-helpers.ts";
-import { describeToneDimensions } from "../../_shared/tone-dimensions.ts";
+import { withActiveCards } from "../../_shared/section-writes.ts";
+import { describeToneDimensions, resolveExpressionTone } from "../../_shared/tone-dimensions.ts";
+import { attachAssociations } from "../../_shared/object-associations.ts";
+import { attachPersonaEvidenceForRead } from "../../_shared/persona-evidence-rules.ts";
 import { jsonContent, requireBrandKitReadAccess } from "./access-helpers.ts";
 import type { ToolHandler } from "./types.ts";
 
@@ -21,6 +24,34 @@ import type { ToolHandler } from "./types.ts";
 function normalizeExpressionSlotsForRead<T extends Record<string, unknown> | null | undefined>(row: T): T {
   if (!row || typeof row !== "object") return row;
   const out: Record<string, unknown> = { ...row };
+  // Canonical shape is a record: { primary, secondary, antiArchetypes[] }.
+  // This used to replace any object with [], which is why a successful write
+  // read back empty. Only genuinely absent values are normalized now; a legacy
+  // array is converted to the canonical record instead of being discarded.
+  const rawArchetypes = out.voice_archetypes;
+  const emptyArchetypes = { primary: null, secondary: null, antiArchetypes: [] as unknown[] };
+  if (Array.isArray(rawArchetypes)) {
+    const entries = rawArchetypes.filter((e): e is Record<string, unknown> => !!e && typeof e === "object");
+    const byRole = (role: string) => entries.find((e) => e.role === role) ?? null;
+    const primary = byRole("primary") ?? entries[0] ?? null;
+    const secondary = byRole("secondary") ?? entries.find((e) => e !== primary) ?? null;
+    out.voice_archetypes = {
+      primary,
+      secondary,
+      antiArchetypes: entries.filter((e) => e !== primary && e !== secondary),
+    };
+  } else if (!rawArchetypes || typeof rawArchetypes !== "object") {
+    out.voice_archetypes = emptyArchetypes;
+  } else {
+    const obj = rawArchetypes as Record<string, unknown>;
+    out.voice_archetypes = {
+      primary: obj.primary ?? null,
+      secondary: obj.secondary ?? null,
+      antiArchetypes: Array.isArray(obj.antiArchetypes) ? obj.antiArchetypes : Array.isArray(obj.anti_archetypes) ? obj.anti_archetypes : [],
+    };
+  }
+
+
   for (const [field, canonicalPrefix] of [["verbal_style", "verbal_style"], ["visual_style", "visual_style"]] as const) {
     const raw = out[field];
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
@@ -45,25 +76,27 @@ function normalizeExpressionSlotsForRead<T extends Record<string, unknown> | nul
  */
 function withDescribedToneDimensions<T extends Record<string, unknown> | null | undefined>(row: T): T {
   if (!row || typeof row !== "object") return row;
-  const raw = (row as Record<string, unknown>).tone_dimensions;
-  if (!raw || typeof raw !== "object") return row;
-  return { ...(row as Record<string, unknown>), tone_dimensions: describeToneDimensions(raw as Record<string, unknown>) } as T;
+  const resolved = resolveExpressionTone(row);
+  return { ...resolved, tone_dimensions: describeToneDimensions(resolved.tone_dimensions as Record<string, unknown>) } as unknown as T;
 }
 
 
+
+/** Kit-row fields update_brand_kit writes under `basics`. */
+const BASICS_READ_COLUMNS = "name, description, long_summary, tagline, website_url, brand_kit_social_urls, industry_details, og_image_url";
 
 export const sectionReadHandlers: Record<string, ToolHandler> = {
   get_brand_kit_core: async (ctx) => {
     const { brand_kit_id } = ctx.args;
     const gate = await requireBrandKitReadAccess(brand_kit_id as string, ctx.userId, ctx.supabaseAdmin);
     if (gate) return gate;
-    const { data, error } = await ctx.supabaseAdmin
-      .from("brand_kit_core")
-      .select("*")
-      .eq("brand_kit_id", brand_kit_id)
-      .maybeSingle();
+    const [{ data, error }, { data: kit }] = await Promise.all([
+      ctx.supabaseAdmin.from("brand_kit_core").select("*").eq("brand_kit_id", brand_kit_id).maybeSingle(),
+      // update_brand_kit basics writes these kit-row fields; core is where they read back.
+      ctx.supabaseAdmin.from("brand_kits").select(BASICS_READ_COLUMNS).eq("id", brand_kit_id).maybeSingle(),
+    ]);
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
-    return jsonContent(filterFields(data, ctx.args.fields));
+    return jsonContent(filterFields({ ...(withActiveCards("brand_kit_core", data) ?? {}), basics: kit ?? null }, ctx.args.fields));
   },
 
   get_brand_kit_personality: async (ctx) => {
@@ -77,7 +110,7 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
       .maybeSingle();
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
     if (!data) return jsonContent(null);
-    return jsonContent(filterFields(formatPersonality(data), ctx.args.fields));
+    return jsonContent(filterFields(withActiveCards("brand_kit_personality", formatPersonality(data)), ctx.args.fields));
   },
 
   get_brand_kit_expression: async (ctx) => {
@@ -90,7 +123,11 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
       .eq("brand_kit_id", brand_kit_id)
       .maybeSingle();
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
-    return jsonContent(filterFields(withDescribedToneDimensions(normalizeExpressionSlotsForRead(data)), ctx.args.fields));
+    // brand_voice lives on the kit row but is written through update_brand_kit expression.
+    const { data: kit } = await ctx.supabaseAdmin.from("brand_kits").select("brand_voice").eq("id", brand_kit_id).maybeSingle();
+    const expression = withDescribedToneDimensions(normalizeExpressionSlotsForRead(withActiveCards("brand_kit_expression", data)));
+    const withVoice = expression ? { ...expression, brand_voice: kit?.brand_voice ?? null } : kit?.brand_voice ? { brand_voice: kit.brand_voice } : expression;
+    return jsonContent(filterFields(withVoice, ctx.args.fields));
   },
 
   get_brand_kit_products: async (ctx) => {
@@ -99,10 +136,24 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
     if (gate) return gate;
     const { data, error } = await ctx.supabaseAdmin
       .from("brand_kit_products")
-      .select("*")
-      .eq("brand_kit_id", brand_kit_id);
+      .select("*,product_urls:brand_kit_product_urls(url,label,is_primary)")
+      .eq("brand_kit_id", brand_kit_id)
+      .is("archived_at", null)
+      .eq("exclude_from_agent_context", false);
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
-    return jsonContent((data || []).map((item: any) => filterFields(item, ctx.args.fields)));
+
+    // v2: targeting is no longer two flat columns on the product. One query for
+    // the whole kit, grouped in memory, rather than one per product.
+    const { data: links, error: linkError } = await ctx.supabaseAdmin
+      .from("brand_kit_object_associations")
+      .select("source_id, target_type, target_id, relationship_type")
+      .eq("brand_kit_id", brand_kit_id)
+      .eq("source_type", "product");
+    if (linkError) return toolError(`Database error: ${linkError.message}`, { code: "db_error", retryable: true });
+
+    return jsonContent(
+      attachAssociations(data, links).map((item) => filterFields(item, ctx.args.fields)),
+    );
   },
 
   get_brand_kit_audience: async (ctx) => {
@@ -112,9 +163,22 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
     const { data, error } = await ctx.supabaseAdmin
       .from("brand_kit_target_audience")
       .select("*")
-      .eq("brand_kit_id", brand_kit_id);
+      .eq("brand_kit_id", brand_kit_id)
+      .is("archived_at", null)
+      .eq("exclude_from_agent_context", false);
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
-    return jsonContent((data || []).map((item: any) => filterFields(item, ctx.args.fields)));
+    // B3/B4: the linked approved quote (speaker, role, source) and `objections`
+    // (the legacy `objections_verbatim` duplicate is left out). A written
+    // `representative_quote` comes with `representative_quote_label`.
+    const rows = await attachPersonaEvidenceForRead(ctx.supabaseAdmin, brand_kit_id as string, data || []);
+    const names = unknownFieldNames(rows, ctx.args.fields);
+    if (names.unknown.length > 0) {
+      return toolError(
+        `fields has names a target audience persona does not have: ${names.unknown.join(", ")}. fields takes top-level names only (nested values such as job_title come back inside professional_context). Valid fields: ${names.valid.join(", ")}.`,
+        { code: "validation_error", field: "fields", data: { unknown_fields: names.unknown, valid_fields: names.valid } },
+      );
+    }
+    return jsonContent(rows.map((item: any) => filterFields(item, ctx.args.fields)));
   },
 
   get_brand_kit_governance: async (ctx) => {
@@ -127,7 +191,7 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
       .eq("brand_kit_id", brand_kit_id)
       .maybeSingle();
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
-    return jsonContent(filterFields(normalizeGovernanceForRead(data), ctx.args.fields));
+    return jsonContent(filterFields(normalizeGovernanceForRead(withActiveCards("brand_kit_governance", data)), ctx.args.fields));
   },
 
   get_brand_kit_personas: async (ctx) => {
@@ -137,7 +201,9 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
     const { data, error } = await ctx.supabaseAdmin
       .from("brand_kit_personas")
       .select("*")
-      .eq("brand_kit_id", brand_kit_id);
+      .eq("brand_kit_id", brand_kit_id)
+      .is("archived_at", null)
+      .eq("exclude_from_agent_context", false);
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
     return jsonContent((data || []).map((item: any) => filterFields(item, ctx.args.fields)));
   },
@@ -149,9 +215,23 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
     const { data, error } = await ctx.supabaseAdmin
       .from("brand_kit_competitors")
       .select("*")
-      .eq("brand_kit_id", brand_kit_id);
+      .eq("brand_kit_id", brand_kit_id)
+      .is("archived_at", null)
+      .eq("exclude_from_agent_context", false);
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
-    return jsonContent((data || []).map((item: any) => filterFields(item, ctx.args.fields)));
+    // Win and loss reasons (decision C2) ride on each competitor as `outcomes`.
+    // Rejected ones are left out, as rejected items are everywhere else.
+    const { data: outcomeRows } = await ctx.supabaseAdmin
+      .from("brand_kit_competitor_outcomes")
+      .select("id, competitor_id, kind, reason, evidence_kind, evidence_ref, observed_at, origin, review_state, created_at")
+      .eq("brand_kit_id", brand_kit_id)
+      .neq("review_state", "rejected")
+      .order("observed_at", { ascending: false, nullsFirst: false });
+    const outcomesFor = (id: string) =>
+      ((outcomeRows ?? []) as Array<Record<string, unknown>>)
+        .filter((o) => o.competitor_id === id)
+        .map(({ competitor_id: _c, ...o }) => o);
+    return jsonContent((data || []).map((item: any) => filterFields({ ...summarizeRawScrape(item), outcomes: outcomesFor(item.id) }, ctx.args.fields)));
   },
 
   get_brand_kit_social_profiles: async (ctx) => {
@@ -163,7 +243,9 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
       .select(
         "id, platform, profile_type, profile_url, status, full_name, headline, about, biography, job_title, company_name, followers, following_count, is_business_account, profile_image_url, business_category, created_at",
       )
-      .eq("brand_kit_id", brand_kit_id);
+      .eq("brand_kit_id", brand_kit_id)
+      // Personal accounts are not tied to brand kits; only company profiles are read.
+      .neq("profile_type", "personal");
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
     return jsonContent(data || []);
   },
@@ -178,6 +260,8 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
         "id, asset_key, label, url, description, long_description, usage_guidelines, image_width, image_height, file_type, is_default, sort_order, created_at",
       )
       .eq("brand_kit_id", brand_kit_id)
+      .is("archived_at", null)
+      .eq("exclude_from_agent_context", false)
       .order("sort_order", { ascending: true });
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
     return jsonContent(data || []);
@@ -198,6 +282,32 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
       .eq("id", brand_kit_id)
       .maybeSingle();
     if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
-    return jsonContent(filterFields(data, ctx.args.fields));
+    const filtered = filterFields(data, ctx.args.fields) as Record<string, unknown> | null;
+    if (!filtered) return jsonContent(filtered);
+    // The flat `primary_color` style fields and `color_details` are two views of
+    // the same colours, which read as two independent values and caused agents
+    // to write one and read the other. Say plainly which is canonical.
+    const DEVELOPER_TOKEN_FIELDS = [
+      "css_custom_properties", "color_roles", "font_scale", "line_heights", "letter_spacing",
+      "shadow_scale", "border_radius_scale", "spacing_scale", "button_variants", "input_styles",
+      "card_styles", "max_container_width", "breakpoints", "dark_mode_tokens", "tailwind_config",
+      "css_variables_export",
+    ];
+    return jsonContent({
+      ...filtered,
+      _schema_notes: {
+        canonical_colors: "color_details",
+        color_details_shape: "role -> { name, light: { hex, useWhen, description }, dark: { ... } }",
+        flat_color_fields:
+          "primary_color, secondary_color, accent_color, background_color and the custom_N_color slots MIRROR color_details.<role>.light.hex for quick access. They are not a second independent value — write via update_brand_kit_visuals and both stay in sync.",
+        developer_design_tokens: {
+          fields: DEVELOPER_TOKEN_FIELDS,
+          status:
+            "Optional and export-only. These feed the developer design-token export, not brand identity — a null here is not a gap and is not counted against completeness.",
+        },
+        color_usage_guidance:
+          "useWhen and description on each color_details entry tell content generators when to reach for a colour. Empty values are flagged by get_brand_kit_completeness under colors_missing_usage_guidance.",
+      },
+    });
   },
 };

@@ -2,8 +2,14 @@ import type { LogLevel } from "../notify.ts";
 
 export type { LogLevel };
 
+/**
+ * Tool arguments. `brand_kit_id` is validated as a UUID string by executeTool
+ * before dispatch, so handlers can treat it as a string.
+ */
+export type ToolArgs = Record<string, unknown> & { brand_kit_id?: string };
+
 export interface ToolHandlerContext {
-  args: Record<string, unknown>;
+  args: ToolArgs;
   userId: string;
   // deno-lint-ignore no-explicit-any
   supabaseAdmin: any;
@@ -15,6 +21,12 @@ export interface ToolHandlerContext {
    * existing in-flight `mcp_request_logs` row via `recordAuditFields`.
    */
   requestId?: string;
+  /**
+   * The x-bk-provenance header value for this call (write tools only). Pass it
+   * to callInternalFunction so a delegated edge function's writes carry the
+   * MCP request_id, run_id and user ([8.2] PR 2b).
+   */
+  provenanceHeader?: string;
   /**
    * Emit a `notifications/message` event to the SSE client mid-call.
    * No-op for JSON-only clients. Throttled to one message per 100ms per
