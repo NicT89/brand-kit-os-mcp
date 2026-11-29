@@ -5,6 +5,7 @@
  */
 
 import { SupabaseClient } from "npm:@supabase/supabase-js@2.87.1";
+import { createServiceRoleClient } from "./supabase-clients.ts";
 
 // ========== TYPES ==========
 
@@ -25,9 +26,16 @@ export interface TokenResult {
 /**
  * Check and update rate limit for a user/function combination.
  *
- * Uses an atomic Postgres RPC (check_and_increment_rate_limit) to prevent
- * TOCTOU race conditions where concurrent requests could bypass the limit.
- * Falls back to non-atomic implementation if the RPC is not yet deployed.
+ * Uses the atomic consume_rate_limit RPC, the same one mcp-server uses. The
+ * client must be service-role: only service_role may execute the RPC.
+ *
+ * Fails open. If the RPC errors or returns no row, the request is allowed and
+ * the error is logged: a broken limiter should not take every rate-limited
+ * function down with it.
+ *
+ * Until 2026-10 this called check_and_increment_rate_limit, which was never
+ * created in the live database, so every call fell through to a non-atomic
+ * select-then-update fallback that concurrent requests could overrun.
  */
 export async function checkRateLimit(
     supabase: SupabaseClient,
@@ -36,102 +44,103 @@ export async function checkRateLimit(
     maxRequests: number,
     windowMs: number
 ): Promise<RateLimitResult> {
-    // Try atomic RPC first
-    const { data: rpcResult, error: rpcError } = await supabase.rpc(
-        'check_and_increment_rate_limit',
-        {
-            p_user_id: userId,
-            p_function_name: functionName,
-            p_max_requests: maxRequests,
-            p_window_ms: windowMs,
-        }
-    );
+    const { data, error } = await supabase.rpc('consume_rate_limit', {
+        _user_id: userId,
+        _function_name: functionName,
+        _max: maxRequests,
+        _window_ms: windowMs,
+    });
+    const row = Array.isArray(data) ? data[0] : data;
 
-    if (!rpcError && rpcResult && rpcResult.length > 0) {
-        const row = rpcResult[0];
+    if (error || !row) {
+        console.error(
+            `[rate-limit] consume_rate_limit failed for ${functionName}; allowing the request:`,
+            error?.message ?? 'no row returned',
+        );
         return {
-            allowed: row.allowed,
-            remaining: row.remaining,
-            resetAt: new Date(row.reset_at),
+            allowed: true,
+            remaining: maxRequests,
+            resetAt: new Date(Date.now() + windowMs),
         };
     }
 
-    // Fallback: non-atomic implementation (for backwards compatibility during migration)
-    if (rpcError) {
-        console.warn('Atomic rate limit RPC not available, using fallback:', rpcError.message);
-    }
-
-    return checkRateLimitFallback(supabase, userId, functionName, maxRequests, windowMs);
+    return {
+        allowed: row.allowed,
+        remaining: row.remaining,
+        resetAt: new Date(row.reset_at),
+    };
 }
 
 /**
- * Non-atomic fallback rate limiter.
- * @deprecated Use the RPC version via checkRateLimit() once migration is applied.
+ * Keyed rate limiter for the external API surfaces (partner-api, mcp-server
+ * per-credential buckets, the Clay REST endpoint).
+ *
+ * Unlike checkRateLimit, the bucket is a free-text key, so it can be an API key
+ * id, a partner integration id or a GTM org without needing an auth.users row.
+ * `cost` consumes more than one unit, for credit-weighted buckets.
+ *
+ * Failure policy:
+ * - RPC missing (PGRST202 / 42883): the migration has not been applied yet.
+ *   Allowed and logged, so a deploy-order slip cannot take the API down.
+ * - Any other error, or no row: `failOpen` decides. External callers pass
+ *   false for anything that spends credits.
  */
-async function checkRateLimitFallback(
+export async function consumeKeyedRateLimit(
     supabase: SupabaseClient,
-    userId: string,
-    functionName: string,
-    maxRequests: number,
-    windowMs: number
+    bucketKey: string,
+    maxUnits: number,
+    windowMs: number,
+    opts: { cost?: number; failOpen?: boolean } = {},
 ): Promise<RateLimitResult> {
-    const now = new Date();
-    const windowStart = new Date(now.getTime() - windowMs);
+    const { cost = 1, failOpen = false } = opts;
+    const { data, error } = await supabase.rpc('consume_api_rate_limit', {
+        _bucket_key: bucketKey,
+        _max: maxUnits,
+        _window_ms: windowMs,
+        _cost: cost,
+    });
+    const row = Array.isArray(data) ? data[0] : data;
 
-    const { data: existing } = await supabase
-        .from("rate_limits")
-        .select("*")
-        .eq("user_id", userId)
-        .eq("function_name", functionName)
-        .single();
-
-    if (!existing) {
-        await supabase.from("rate_limits").insert({
-            user_id: userId,
-            function_name: functionName,
-            request_count: 1,
-            window_start: now.toISOString(),
-        });
+    if (error || !row) {
+        const code = (error as { code?: string } | null)?.code;
+        const missing = code === 'PGRST202' || code === '42883';
+        const allow = missing || failOpen;
+        console.error(
+            `[rate-limit] consume_api_rate_limit failed for ${bucketKey}` +
+                (missing ? ' (RPC not deployed)' : '') +
+                `; ${allow ? 'allowing' : 'denying'} the request:`,
+            error?.message ?? 'no row returned',
+        );
         return {
-            allowed: true,
-            remaining: maxRequests - 1,
-            resetAt: new Date(now.getTime() + windowMs)
+            allowed: allow,
+            remaining: allow ? maxUnits : 0,
+            resetAt: new Date(Date.now() + windowMs),
         };
     }
 
-    const recordWindowStart = new Date(existing.window_start);
-
-    // Window has expired, reset
-    if (recordWindowStart < windowStart) {
-        await supabase
-            .from("rate_limits")
-            .update({ request_count: 1, window_start: now.toISOString() })
-            .eq("id", existing.id);
-        return {
-            allowed: true,
-            remaining: maxRequests - 1,
-            resetAt: new Date(now.getTime() + windowMs)
-        };
-    }
-
-    // Check if limit exceeded
-    if (existing.request_count >= maxRequests) {
-        const resetAt = new Date(recordWindowStart.getTime() + windowMs);
-        return { allowed: false, remaining: 0, resetAt };
-    }
-
-    // Increment counter
-    await supabase
-        .from("rate_limits")
-        .update({ request_count: existing.request_count + 1 })
-        .eq("id", existing.id);
-
-    const resetAt = new Date(recordWindowStart.getTime() + windowMs);
     return {
-        allowed: true,
-        remaining: maxRequests - existing.request_count - 1,
-        resetAt
+        allowed: row.allowed,
+        remaining: row.remaining,
+        resetAt: new Date(row.reset_at),
     };
+}
+
+/** Standard rate-limit response headers. Retry-After only when denied. */
+export function rateLimitHeaders(limit: number, result: RateLimitResult): Record<string, string> {
+    const headers: Record<string, string> = {
+        'X-RateLimit-Limit': String(limit),
+        'X-RateLimit-Remaining': String(Math.max(0, result.remaining)),
+        'X-RateLimit-Reset': String(Math.ceil(result.resetAt.getTime() / 1000)),
+    };
+    if (!result.allowed) {
+        headers['Retry-After'] = String(retryAfterSeconds(result.resetAt));
+    }
+    return headers;
+}
+
+/** Whole seconds until `resetAt`, never less than 1. */
+export function retryAfterSeconds(resetAt: Date, now: number = Date.now()): number {
+    return Math.max(1, Math.ceil((resetAt.getTime() - now) / 1000));
 }
 
 // ========== TOKEN MANAGEMENT ==========
@@ -144,7 +153,53 @@ export async function checkAndDeductTokens(
     userId: string,
     tokenCost: number,
     functionName: string,
-    brandKitId?: string
+    brandKitId?: string,
+    /**
+     * A service-role client for the owner lookup. Callers that already hold
+     * one (mcp-server's admin client) pass it, so no second client is built
+     * and tests can stub it. Others get one created here.
+     */
+    serviceClient?: SupabaseClient,
+): Promise<TokenResult> {
+    // Kit work is always billed to the kit's owner, whoever triggers it (team
+    // member or external collaborator). The acting user is kept in metadata
+    // for the audit trail.
+    if (brandKitId) {
+        const service = serviceClient ?? createServiceRoleClient();
+        const { data: kit } = await service
+            .from("brand_kits")
+            .select("user_id")
+            .eq("id", brandKitId)
+            .maybeSingle();
+        const ownerId = (kit as { user_id?: string } | null)?.user_id;
+        if (ownerId && ownerId !== userId) {
+            // View-only collaborators can read a kit but never run work that spends credits.
+            const { data: member } = await service
+                .from("brand_kit_members")
+                .select("role")
+                .eq("brand_kit_id", brandKitId)
+                .eq("user_id", userId)
+                .maybeSingle();
+            if ((member as { role?: string } | null)?.role === "viewer") {
+                return {
+                    allowed: false,
+                    tokensRemaining: 0,
+                    message: "You have view-only access to this brand kit. Ask the owner for edit access to run AI actions.",
+                };
+            }
+            return deductFromAccount(service, ownerId, tokenCost, functionName, brandKitId, userId);
+        }
+    }
+    return deductFromAccount(supabase, userId, tokenCost, functionName, brandKitId, userId);
+}
+
+async function deductFromAccount(
+    supabase: SupabaseClient,
+    userId: string,
+    tokenCost: number,
+    functionName: string,
+    brandKitId: string | undefined,
+    actingUserId: string,
 ): Promise<TokenResult> {
     const { data: subscription, error } = await supabase
         .from("user_subscriptions")
@@ -170,7 +225,7 @@ export async function checkAndDeductTokens(
         }
 
         // Retry with new subscription
-        return checkAndDeductTokens(supabase, userId, tokenCost, functionName, brandKitId);
+        return deductFromAccount(supabase, userId, tokenCost, functionName, brandKitId, actingUserId);
     }
 
     // Calculate max allowed with overage
@@ -208,7 +263,7 @@ export async function checkAndDeductTokens(
         description: `API call: ${functionName}`,
         function_name: functionName,
         brand_kit_id: brandKitId || null,
-        metadata: { function: functionName, cost: tokenCost },
+        metadata: { function: functionName, cost: tokenCost, acting_user_id: actingUserId },
     });
 
     return { allowed: true, tokensRemaining: newBalance };

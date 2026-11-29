@@ -171,7 +171,7 @@ export const deleteHandlers: Record<string, ToolHandler> = {
 
   delete_logo_asset: async (ctx) => {
     const { args, userId, supabaseAdmin, scopes, requestId, log } = ctx;
-    const scopeDenied = assertBrandKitSectionScope(scopes, "logos");
+    const scopeDenied = assertBrandKitSectionScope(scopes, "visuals");
     if (scopeDenied) return scopeDenied;
     const { brand_kit_id, dry_run } = args;
     const idRes = validateUuidParam(args.asset_id, "asset_id");

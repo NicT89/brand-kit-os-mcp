@@ -1,19 +1,15 @@
 import { toolError } from "../tool-errors.ts";
 import {
   buildVocabularyReport,
-  effectiveVocabularies,
   loadLibraryIndustryNames,
-  loadVocabularySnapshot,
   PERSONA_VOCABULARIES,
   persistNewIndustryNames,
-  splitCompositeValue,
-  suggestOptions,
   validatePersonaPayloadWithLibrary,
   type VocabularyError,
   type VocabularyResult,
 } from "../../_shared/persona-vocabulary.ts";
 
-import { COMPANY_SIZE_VALUES, REVENUE_RANGE_VALUES } from "../../_shared/company-profile-schema.ts";
+import { resolveCompanyProfileVocabulary } from "../../_shared/company-profile-vocabulary.ts";
 
 
 /**
@@ -82,85 +78,20 @@ export { buildVocabularyReport };
 
 
 /**
- * Company-profile equivalent of the persona gate. Only `company_size` and
- * `revenue_range` are vocabulary-controlled; both are closed lists, so prose and
- * combined entries are split, matched, or rejected with the allowed options.
+ * Company-profile equivalent of the persona gate: reject-mode.
+ *
+ * The resolution rules live in `_shared/company-profile-vocabulary.ts` so the
+ * AI write paths can apply the same ones without importing mcp-server
+ * internals. This wrapper adds only the MCP-specific part, which is what an
+ * unresolvable value means here: an MCP write is explicit and retryable, so it
+ * is rejected with `allowed_values` and suggestions rather than dropped.
  */
 export async function applyCompanyProfileVocabularyGate(
   payload: Record<string, unknown>,
+  // deno-lint-ignore no-explicit-any
   supabaseAdmin: any,
 ): Promise<VocabularyGateOutcome> {
-  const touches = payload.company_size !== undefined || payload.revenue_range !== undefined;
-  if (!touches) {
-    return { result: { payload, normalizations: [], errors: [], newLibraryValues: { industry: [] } } };
-  }
-
-  const snapshot = await loadVocabularySnapshot(supabaseAdmin);
-  const sizeOptions = effectiveVocabularies(snapshot).find((v) => v.field === "company_size")?.options
-    ?? COMPANY_SIZE_VALUES;
-
-  const result: VocabularyResult = {
-    payload: { ...payload },
-    normalizations: [],
-    errors: [],
-    newLibraryValues: { industry: [] },
-  };
-
-  const resolveClosed = (
-    field: string,
-    label: string,
-    raw: unknown,
-    options: readonly string[],
-    guidance: string,
-  ): string[] => {
-    const inputs = Array.isArray(raw) ? raw.map(String) : [String(raw)];
-    const out: string[] = [];
-    for (const input of inputs) {
-      const parts = splitCompositeValue(input);
-      if (parts.length > 1) {
-        result.normalizations.push(`${label}: split "${input}" into ${parts.length} separate selections`);
-      }
-      for (const part of parts) {
-        const match = options.find((o) => o.toLowerCase() === part.trim().toLowerCase());
-        if (match) {
-          if (match !== part.trim()) result.normalizations.push(`${label}: "${part}" → "${match}"`);
-          out.push(match);
-          continue;
-        }
-        result.errors.push({
-          field,
-          value: part,
-          reason: `"${part}" is not one of the accepted ${label} options. ${guidance}`,
-          allowed_values: options,
-          suggestions: suggestOptions(part, options),
-        });
-      }
-    }
-    return Array.from(new Set(out));
-  };
-
-  if (payload.company_size !== undefined && payload.company_size !== null && payload.company_size !== "") {
-    result.payload.company_size = resolveClosed(
-      "company_size",
-      "Company Size",
-      payload.company_size,
-      sizeOptions,
-      "Use employee-count brackets, one per entry — prose like 'small to large brands' is not accepted.",
-    );
-  }
-
-  if (payload.revenue_range !== undefined && payload.revenue_range !== null && payload.revenue_range !== "") {
-    const resolved = resolveClosed(
-      "revenue_range",
-      "Revenue Range",
-      payload.revenue_range,
-      REVENUE_RANGE_VALUES,
-      "Use a single revenue bracket.",
-    );
-    result.payload.revenue_range = resolved[0] ?? "";
-  }
-
+  const result = await resolveCompanyProfileVocabulary(payload, supabaseAdmin);
   if (result.errors.length > 0) return { error: vocabularyToolError(result.errors), result };
   return { result };
 }
-

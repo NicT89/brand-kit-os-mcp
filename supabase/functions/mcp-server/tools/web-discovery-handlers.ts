@@ -5,7 +5,7 @@ import { BRAND_KIT_WRITE_SCOPE } from "../constants.ts";
 import { assertBrandKitSectionScope } from "../scope-gate.ts";
 import { requireCompetitorConfirmation } from "../competitor-validation.ts";
 import { verifyBrandKitAccess } from "../brand-access.ts";
-import { callInternalFunction } from "./internal-call.ts";
+import { callInternalFunction, internalRateLimitError } from "./internal-call.ts";
 
 const MAX_ACCEPTED_COMPETITORS = 10;
 
@@ -31,7 +31,7 @@ function parseCompetitorList(value: unknown) {
 }
 
 export const webDiscoveryHandlers: Record<string, ToolHandler> = {
-  discover_brand_kit_competitors: async ({ args, userId, supabaseAdmin, log }) => {
+  discover_brand_kit_competitors: async ({ args, userId, supabaseAdmin, log, provenanceHeader }) => {
     const idRes = validateUuidParam(args.brand_kit_id, "brand_kit_id");
     if (!("ok" in idRes)) return idRes;
     const brandKitId = idRes.value;
@@ -50,8 +50,10 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
       "discover-competitors",
       { brandKitId, provider, limit },
       userId,
+      { provenance: provenanceHeader },
     );
     if (!result.ok) {
+      if (result.status === 429) return internalRateLimitError(result);
       return toolError(result.error, {
         code: result.status === 402 || result.status === 403 ? "access_denied" : "internal_error",
         retryable: result.status >= 500,
@@ -65,7 +67,7 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     });
   },
 
-  accept_brand_kit_competitors: async ({ args, userId, supabaseAdmin, scopes, log }) => {
+  accept_brand_kit_competitors: async ({ args, userId, supabaseAdmin, scopes, log, provenanceHeader }) => {
     const scopeDenied = assertBrandKitSectionScope(scopes, "competitors");
     if (scopeDenied) return scopeDenied;
 
@@ -106,8 +108,9 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     if (confirmGate) return confirmGate;
 
     await log("info", "Adding competitors", { count: competitors.length });
-    const result = await callInternalFunction("accept-competitors", { brandKitId, competitors }, userId);
+    const result = await callInternalFunction("accept-competitors", { brandKitId, competitors }, userId, { provenance: provenanceHeader });
     if (!result.ok) {
+      if (result.status === 429) return internalRateLimitError(result);
       return toolError(result.error, {
         code: result.status === 402 ? "validation_error" : "internal_error",
         retryable: result.status >= 500,
@@ -117,7 +120,7 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     return jsonResult({ success: true, ...(result.data.data as Record<string, unknown>) });
   },
 
-  scrape_brand_kit_reviews: async ({ args, userId, supabaseAdmin, scopes, log }) => {
+  scrape_brand_kit_reviews: async ({ args, userId, supabaseAdmin, scopes, log, provenanceHeader }) => {
     const scopeDenied = assertBrandKitSectionScope(scopes, "competitors");
     if (scopeDenied) return scopeDenied;
 
@@ -152,8 +155,9 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     };
 
     if (args.dry_run === true) {
-      const preview = await callInternalFunction("scrape-reviews-apify", { ...payload, dryRun: true }, userId);
+      const preview = await callInternalFunction("scrape-reviews-apify", { ...payload, dryRun: true }, userId, { provenance: provenanceHeader });
       if (!preview.ok) {
+        if (preview.status === 429) return internalRateLimitError(preview);
         return toolError(preview.error, { code: "validation_error", retryable: preview.status >= 500 });
       }
       return jsonResult({
@@ -168,8 +172,9 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     if (confirmGate) return confirmGate;
 
     await log("info", "Importing reviews", { competitor_id: competitorId ?? null });
-    const result = await callInternalFunction("scrape-reviews-apify", payload, userId);
+    const result = await callInternalFunction("scrape-reviews-apify", payload, userId, { provenance: provenanceHeader });
     if (!result.ok) {
+      if (result.status === 429) return internalRateLimitError(result);
       return toolError(result.error, {
         code: result.status === 402 ? "validation_error" : "internal_error",
         retryable: result.status >= 500,
@@ -179,7 +184,7 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     return jsonResult({ success: true, ...(result.data.data as Record<string, unknown>) });
   },
 
-  create_brand_kit_from_url: async ({ args, userId, supabaseAdmin, scopes, log }) => {
+  create_brand_kit_from_url: async ({ args, userId, supabaseAdmin, scopes, log, provenanceHeader }) => {
     if (!scopes.includes(BRAND_KIT_WRITE_SCOPE)) {
       return toolError(
         `Creating a brand kit requires the '${BRAND_KIT_WRITE_SCOPE}' scope.`,
@@ -196,6 +201,7 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     }
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
     const enrich = args.enrich !== false;
+    const products = args.products !== false;
 
     if (args.dry_run === true) {
       return jsonResult({
@@ -206,7 +212,14 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
         enrichment: enrich
           ? "Competitors, audience personas, company ICPs and current customers are generated after the kit is created."
           : "Disabled — only the website extraction runs.",
-        estimated_credits: enrich ? "1 for the extraction, plus 1 per competitor and 1 per AI enrichment step" : "1",
+        products: products
+          ? "Product, platform and pricing pages are read in the background and each offering is saved with its kind and parent."
+          : "Skipped.",
+        estimated_credits: [
+          "1 for the extraction",
+          ...(products ? ["1 per product page read (up to 7)"] : []),
+          ...(enrich ? ["1 per competitor and 1 per AI enrichment step"] : []),
+        ].join(", plus "),
         next_call: { confirm: true },
       });
     }
@@ -214,9 +227,10 @@ export const webDiscoveryHandlers: Record<string, ToolHandler> = {
     const confirmGate = await assertMcpWriteConfirmation(args, userId, supabaseAdmin);
     if (confirmGate) return confirmGate;
 
-    await log("info", "Creating brand kit from URL", { url, enrich });
-    const result = await callInternalFunction("create-brand-kit-from-url", { url, name, enrich }, userId);
+    await log("info", "Creating brand kit from URL", { url, enrich, products });
+    const result = await callInternalFunction("create-brand-kit-from-url", { url, name, enrich, products }, userId, { provenance: provenanceHeader });
     if (!result.ok) {
+      if (result.status === 429) return internalRateLimitError(result);
       return toolError(result.error, {
         code: result.status === 402 || result.status === 403 ? "access_denied" : "internal_error",
         retryable: result.status >= 500,

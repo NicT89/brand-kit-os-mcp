@@ -12,6 +12,7 @@ import {
   loadFontLibrary,
   normalizeFontsList as normalizeFontsListForLibrary,
 } from "../../_shared/font-vocabulary.ts";
+import { mirrorFlatColorsIntoDetails } from "../../_shared/color-details-mirror.ts";
 
 
 export const brandWriteHandlers: Record<string, ToolHandler> = {
@@ -131,6 +132,17 @@ export const brandWriteHandlers: Record<string, ToolHandler> = {
           // Compute tailwind_config and css_variables_export from merged state.
           // `current` doubles as the audit before_state — no extra round-trip.
           const { data: current } = await supabaseAdmin.from('brand_kits').select(allowed.join(', ')).eq('id', brand_kit_id).maybeSingle();
+          // The flat colour columns mirror color_details.<role>.light.hex, which
+          // is what exports and completeness read. Mirror them on every write so
+          // the canonical value never goes stale (D-20261015-09). A color_details
+          // passed in this same call is the base the flat values land on.
+          const mirroredDetails = mirrorFlatColorsIntoDetails(
+            updateData.color_details !== undefined
+              ? updateData.color_details
+              : (current as Record<string, unknown> | null)?.color_details,
+            updateData,
+          );
+          if (mirroredDetails) updateData.color_details = mirroredDetails;
           const merged = { ...(current ?? {}), ...updateData };
           const computed = buildBrandKitComputedFields(merged);
           updateData.tailwind_config = computed.tailwind_config;

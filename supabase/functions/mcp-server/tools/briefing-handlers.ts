@@ -1,8 +1,35 @@
+import { withActiveCards } from "../../_shared/section-writes.ts";
 import type { ToolHandler } from "./types.ts";
+import { VOICE_TONE_SEMANTICS } from "../../_shared/tone-dimensions.ts";
 import { ACCESS_DENIED_RECOVERY, toolError } from "../tool-errors.ts";
 import { verifyBrandKitAccess } from "../brand-access.ts";
 import { buildBrandKitSectionToolMap } from "./section-map.ts";
 import { normalizeGovernanceForRead } from "../json-helpers.ts";
+import { readCompletenessHandlers } from "./read-completeness-handlers.ts";
+
+/**
+ * The briefing's own gap list is presence-based per section. The canonical
+ * sequence (scrape → extract → analyze → build) lives in one place, so the
+ * briefing borrows it rather than re-deriving an order of its own.
+ */
+async function canonicalNextStep(ctx: Parameters<ToolHandler>[0]): Promise<Record<string, unknown> | null> {
+  try {
+    const result = await readCompletenessHandlers.get_recommended_next_step(ctx);
+    if (result.isError) return null;
+    const parsed = JSON.parse((result.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? "{}") as Record<string, unknown>;
+    return {
+      sequence: parsed.sequence,
+      next_step: parsed.next_step,
+      remaining_steps: parsed.remaining_steps,
+      remaining_count: parsed.remaining_count,
+      field_presence_pct: parsed.field_presence_pct,
+      quality_score: parsed.quality_score,
+      data_integrity_issues: parsed.data_integrity_issues,
+    };
+  } catch {
+    return null;
+  }
+}
 
 const SECTIONS = [
   "core",
@@ -18,7 +45,45 @@ const SECTIONS = [
   "logos",
   "social_profiles",
   "knowledge_files",
+  "visuals",
 ];
+
+/**
+ * Design-token fields on the kit that exist for a future developer-token
+ * export. They are optional by design, so they are reported separately rather
+ * than counted as missing brand data.
+ */
+const DEVELOPER_TOKEN_FIELDS = [
+  "css_custom_properties", "color_roles", "font_scale", "line_heights", "letter_spacing",
+  "shadow_scale", "border_radius_scale", "spacing_scale", "button_variants", "card_styles",
+  "max_container_width", "breakpoints", "dark_mode_tokens", "tailwind_config", "css_variables_export",
+];
+
+/** Brand-facing visual fields that a real kit should carry. */
+const BRAND_VISUAL_FIELDS = [
+  "logo_url", "primary_color", "secondary_color", "accent_color", "background_color",
+  "heading_font", "body_font", "color_details",
+];
+
+/**
+ * A tone/dimension set where every value is the same round number is almost
+ * always unseeded default data (the old 50/50/50 seed), not a measurement.
+ */
+export function looksLikeDefaultDimensions(values: unknown): boolean {
+  if (!values || typeof values !== "object") return false;
+  // Two live shapes: a flat map ({ energy: 50 }) and the UI's array of
+  // { attribute, value } entries.
+  const numbers = Array.isArray(values)
+    ? (values as Array<Record<string, unknown>>)
+      .map((entry) => entry?.value)
+      .filter((v): v is number => typeof v === "number")
+    : Object.values(values as Record<string, unknown>).filter(
+      (v): v is number => typeof v === "number",
+    );
+  if (numbers.length < 2) return false;
+  const first = numbers[0];
+  return numbers.every((n) => n === first) && first % 10 === 0;
+}
 
 function fieldFill(value: unknown): boolean {
   if (value === null || value === undefined || value === "") return false;
@@ -121,21 +186,29 @@ export const briefingHandlers: Record<string, ToolHandler> = {
       { data: knowledgeFiles },
       { data: expressionExamples },
     ] = await Promise.all([
-      supabaseAdmin.from("brand_kits").select("id, name, tagline, description, industry_details, updated_at, completion_percentage, version").eq("id", brandKitId).maybeSingle(),
+      // The visuals health block reads its columns off this row, so the select
+      // has to carry them — a short list is what made a fully-populated palette
+      // report as empty.
+      supabaseAdmin.from("brand_kits").select(
+        "id, name, tagline, description, industry_details, updated_at, completion_percentage, version, version_label, " +
+        "logo_url, favicon_url, og_image_url, primary_color, secondary_color, accent_color, background_color, " +
+        "heading_font, body_font, color_details, " +
+        DEVELOPER_TOKEN_FIELDS.join(", "),
+      ).eq("id", brandKitId).maybeSingle(),
 
       supabaseAdmin.from("brand_kit_core").select("*, updated_at").eq("brand_kit_id", brandKitId).maybeSingle(),
       supabaseAdmin.from("brand_kit_personality").select("*, updated_at").eq("brand_kit_id", brandKitId).maybeSingle(),
       supabaseAdmin.from("brand_kit_expression").select("*, updated_at").eq("brand_kit_id", brandKitId).maybeSingle(),
       supabaseAdmin.from("brand_kit_governance").select("*, updated_at").eq("brand_kit_id", brandKitId).maybeSingle(),
-      supabaseAdmin.from("brand_kit_products").select("id, name, updated_at").eq("brand_kit_id", brandKitId),
-      supabaseAdmin.from("brand_kit_target_audience").select("id, persona_name, updated_at").eq("brand_kit_id", brandKitId),
-      supabaseAdmin.from("brand_kit_personas").select("id, name, updated_at").eq("brand_kit_id", brandKitId),
+      supabaseAdmin.from("brand_kit_products").select("id, name, updated_at").eq("brand_kit_id", brandKitId).is("archived_at", null).eq("exclude_from_agent_context", false),
+      supabaseAdmin.from("brand_kit_target_audience").select("id, persona_name, updated_at").eq("brand_kit_id", brandKitId).is("archived_at", null).eq("exclude_from_agent_context", false),
+      supabaseAdmin.from("brand_kit_personas").select("id, name, updated_at").eq("brand_kit_id", brandKitId).is("archived_at", null).eq("exclude_from_agent_context", false),
       supabaseAdmin.from("brand_kit_seo").select("*, updated_at").eq("brand_kit_id", brandKitId).maybeSingle(),
-      supabaseAdmin.from("brand_kit_competitors").select("id, name, updated_at").eq("brand_kit_id", brandKitId),
+      supabaseAdmin.from("brand_kit_competitors").select("id, name, updated_at").eq("brand_kit_id", brandKitId).is("archived_at", null).eq("exclude_from_agent_context", false),
       supabaseAdmin.from("social_profiles").select("id, platform, updated_at").eq("brand_kit_id", brandKitId),
-      supabaseAdmin.from("brand_kit_logo_assets").select("id, label, updated_at").eq("brand_kit_id", brandKitId),
-      supabaseAdmin.from("user_knowledge_file_uploads").select("id, original_file_name, created_at").eq("brand_kit_id", brandKitId),
-      supabaseAdmin.from("expression_examples").select("id, updated_at").eq("brand_kit_id", brandKitId),
+      supabaseAdmin.from("brand_kit_logo_assets").select("id, label, updated_at").eq("brand_kit_id", brandKitId).is("archived_at", null).eq("exclude_from_agent_context", false),
+      supabaseAdmin.from("user_knowledge_file_uploads").select("id, original_file_name, created_at").eq("brand_kit_id", brandKitId).is("archived_at", null).eq("exclude_from_agent_context", false),
+      supabaseAdmin.from("expression_examples").select("id, updated_at").eq("brand_kit_id", brandKitId).is("archived_at", null).eq("exclude_from_agent_context", false),
     ]);
 
     if (bkError) {
@@ -166,34 +239,50 @@ export const briefingHandlers: Record<string, ToolHandler> = {
     };
 
     const gov = normalizeGovernanceForRead(governance);
+    // Counts cover active cards only: a list whose cards are all archived is empty.
+    const coreActive = withActiveCards("brand_kit_core", core as Record<string, unknown> | null);
+    const personalityActive = withActiveCards("brand_kit_personality", personality as Record<string, unknown> | null);
+    const expressionActive = withActiveCards("brand_kit_expression", expression as Record<string, unknown> | null);
 
     const sections: Record<string, unknown> = {
       core: {
         last_updated_at: core?.updated_at ?? null,
-        ...countFields(core as Record<string, unknown> | null, [
+        ...countFields(coreActive, [
           "mission", "vision", "brand_story", "brand_promises", "taglines", "storytelling_elements",
         ]),
         flagged_gaps: !core ? ["section_never_populated"] : [],
       },
       personality: {
         last_updated_at: personality?.updated_at ?? null,
-        ...countFields(personality as Record<string, unknown> | null, [
+        ...countFields(personalityActive, [
           "personality_traits", "brand_values", "brand_principles", "brand_moods",
         ]),
         flagged_gaps: !personality ? ["section_never_populated"] : [],
       },
       expression: {
         last_updated_at: expression?.updated_at ?? null,
-        ...countFields(expression as Record<string, unknown> | null, [
+        ...countFields(expressionActive, [
           "tone_of_voice", "tone_dimensions", "voice_archetypes", "verbal_style", "visual_style", "preferred_terminology",
         ]),
         flagged_gaps: (() => {
           const gaps: string[] = [];
           if (!expression) gaps.push("section_never_populated");
-          const archetypes = (expression as { voice_archetypes?: unknown[] } | null)?.voice_archetypes;
-          if (Array.isArray(archetypes) && archetypes.some((a) => !(a as { archetype_id?: string })?.archetype_id)) {
+          // Stored canonically as { primary, secondary, antiArchetypes[] };
+          // legacy rows may hold an array. Check entries in either shape.
+          const rawArchetypes = (expression as { voice_archetypes?: unknown } | null)?.voice_archetypes;
+          const archetypeEntries: unknown[] = Array.isArray(rawArchetypes)
+            ? rawArchetypes
+            : rawArchetypes && typeof rawArchetypes === "object"
+              ? [
+                (rawArchetypes as Record<string, unknown>).primary,
+                (rawArchetypes as Record<string, unknown>).secondary,
+                ...(Array.isArray((rawArchetypes as Record<string, unknown>).antiArchetypes) ? ((rawArchetypes as Record<string, unknown>).antiArchetypes as unknown[]) : []),
+              ].filter(Boolean)
+              : [];
+          if (archetypeEntries.some((a) => !(a as { archetype_id?: string })?.archetype_id)) {
             gaps.push("voice_archetypes_not_linked_to_library");
           }
+
           return gaps;
         })(),
       },
@@ -252,7 +341,48 @@ export const briefingHandlers: Record<string, ToolHandler> = {
         last_updated_at: lastUpdatedFromRows(knowledgeFiles as Array<{ updated_at?: string }> | null),
         flagged_gaps: [],
       },
+      visuals: {
+        last_updated_at: bk.updated_at ?? null,
+        ...countFields(bk as unknown as Record<string, unknown>, BRAND_VISUAL_FIELDS),
+        developer_design_tokens: {
+          note:
+            "Optional. These power the developer token export, not brand identity — an empty value here is not a gap.",
+          filled: DEVELOPER_TOKEN_FIELDS.filter((f) => fieldFill((bk as unknown as Record<string, unknown>)[f])),
+          empty: DEVELOPER_TOKEN_FIELDS.filter((f) => !fieldFill((bk as unknown as Record<string, unknown>)[f])),
+        },
+        flagged_gaps: (() => {
+          const gaps: string[] = [];
+          const details = (bk as unknown as Record<string, unknown>).color_details;
+          if (details && typeof details === "object") {
+            const missingUsage = Object.entries(details as Record<string, Record<string, unknown>>)
+              .filter(([, entry]) => {
+                const light = (entry?.light ?? {}) as Record<string, unknown>;
+                return !fieldFill(light.useWhen) && !fieldFill(light.description);
+              })
+              .map(([role]) => role);
+            if (missingUsage.length > 0) {
+              gaps.push(`color_usage_guidance_missing: ${missingUsage.join(", ")}`);
+            }
+          }
+          return gaps;
+        })(),
+      },
     };
+
+    // A silently-defaulted tone (all values identical, e.g. 50/50/50) is
+    // indistinguishable from a real measurement, so surface it explicitly.
+    const expressionRow = expression as Record<string, unknown> | null;
+    const toneAttributes = (expressionRow?.tone_of_voice as Record<string, unknown> | null)?.attributes;
+    if (looksLikeDefaultDimensions(toneAttributes)) {
+      (sections.expression as { flagged_gaps: string[] }).flagged_gaps.push(
+        "tone_of_voice_looks_like_unseeded_default (all attributes identical) — needs review",
+      );
+    }
+    if (looksLikeDefaultDimensions(expressionRow?.tone_dimensions)) {
+      (sections.expression as { flagged_gaps: string[] }).flagged_gaps.push(
+        "tone_dimensions_look_like_unseeded_default (all values identical) — needs review",
+      );
+    }
 
     const recommended: string[] = [];
     for (const name of SECTIONS) {
@@ -266,12 +396,14 @@ export const briefingHandlers: Record<string, ToolHandler> = {
       }
     }
 
+    const sequenced = await canonicalNextStep(ctx);
+
     return {
       content: [{
         type: "text",
         text: JSON.stringify({
           instructions:
-            "Use this briefing as the single source of truth for what is filled in, what is missing, and which tool writes each section. Prefer the recommended_next_steps list when deciding what to do next.",
+            "Use this briefing as the single source of truth for what is filled in, what is missing, and which tool writes each section. Do `sequenced_plan.next_step` FIRST — it is the canonical scrape → extract → analyze → build order. Treat recommended_next_steps as the per-section backlog behind it.",
           brand_kit: {
             id: bk.id,
             name: bk.name,
@@ -279,11 +411,15 @@ export const briefingHandlers: Record<string, ToolHandler> = {
             description: bk.description,
             industry_details: bk.industry_details,
             version: bk.version,
+            // major.minor display version (identity changes raise major; records and fit scores raise minor).
+            version_label: bk.version_label,
             completion_percentage: bk.completion_percentage,
             updated_at: bk.updated_at,
           },
           sections,
+          voice_tone_semantics: VOICE_TONE_SEMANTICS,
           tools_by_section: sectionMap,
+          sequenced_plan: sequenced ?? { note: "Sequenced plan unavailable — call get_recommended_next_step directly." },
           recommended_next_steps: recommended.slice(0, 8),
         }, null, 2),
       }],

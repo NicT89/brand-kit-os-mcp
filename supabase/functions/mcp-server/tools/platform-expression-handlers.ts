@@ -1,5 +1,6 @@
+import { withActiveCards } from "../../_shared/section-writes.ts";
 import { toolError } from "../tool-errors.ts";
-import { describeToneDimensions } from "../../_shared/tone-dimensions.ts";
+import { describeToneDimensions, resolveExpressionTone } from "../../_shared/tone-dimensions.ts";
 import { jsonContent, requireBrandKitReadAccess } from "./access-helpers.ts";
 import { applyPlatformOverrides, fetchPlatformOverrides, OVERRIDABLE_EXPRESSION_FIELDS } from "./platform-expression.ts";
 import type { ToolHandler } from "./types.ts";
@@ -27,12 +28,13 @@ export const platformExpressionHandlers: Record<string, ToolHandler> = {
 
     const { overrides, profileType } = await fetchPlatformOverrides(ctx.supabaseAdmin, brand_kit_id, platform);
     const resolved = applyPlatformOverrides(
-      expression as Record<string, unknown> | null,
+      withActiveCards("brand_kit_expression", expression as Record<string, unknown> | null),
       overrides,
       platform,
       profileType,
     );
-    if (!resolved.has_overrides && resolved.expression.tone_dimensions && typeof resolved.expression.tone_dimensions === "object") {
+    Object.assign(resolved.expression, resolveExpressionTone(resolved.expression));
+    if (resolved.expression.tone_dimensions && typeof resolved.expression.tone_dimensions === "object") {
       resolved.expression.tone_dimensions = describeToneDimensions(
         resolved.expression.tone_dimensions as Record<string, unknown>,
       );

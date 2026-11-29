@@ -18,6 +18,7 @@ export const MCP_PREVIEW_BY_UPSERT: Record<string, string> = {
   upsert_brand_kit_governance: "preview_brand_kit_governance_update",
   update_brand_kit: "update_brand_kit",
   update_brand_kit_visuals: "update_brand_kit_visuals",
+  create_brand_kit_competitor: "preview_brand_kit_competitor_create",
 };
 
 export const MCP_FIELD_REGISTRY: Record<string, McpFieldMeta> = {
@@ -109,8 +110,8 @@ export const MCP_FIELD_REGISTRY: Record<string, McpFieldMeta> = {
   },
   personality_traits: {
     type: "array",
-    example: [{ title: "Bold", description: "Takes clear stances without hedging.", tags: ["voice"] }],
-    guidance: "Each trait needs title; optional description and tags. No strength score field.",
+    example: [{ title: "Bold", but_not: "reckless", description: "Takes clear stances without hedging.", example: "We think the old way is broken, and here is why.", tags: ["voice"] }],
+    guidance: "Each trait needs title; optional description, tags, but_not (what the trait must not tip into) and example (one sentence in the brand voice showing it). No strength score field.",
     upsert_tool: "upsert_brand_kit_personality",
     preview_tool: "preview_brand_kit_personality_update",
   },
@@ -141,14 +142,14 @@ export const MCP_FIELD_REGISTRY: Record<string, McpFieldMeta> = {
       description: "Direct and warm peer voice.",
       attributes: [{ attribute: "Formal ↔ Casual", min_label: "Formal", max_label: "Casual", value: 70 }],
     },
-    guidance: "Object with description and attributes array (attribute, min_label, max_label, value 0–100). Not primary/secondary strings.",
+    guidance: "Contextual tone guidelines in description. Legacy attributes are fallback only; tone_dimensions is authoritative. Not primary/secondary strings.",
     upsert_tool: "upsert_brand_kit_expression",
     preview_tool: "preview_brand_kit_expression_update",
   },
   tone_dimensions: {
     type: "object",
     example: { formality: 70, energy: 65, warmth: 55, confidence: 80, complexity: 40 },
-    guidance: "Sliders 0–100 for formality, energy, warmth, confidence, complexity (not formal_casual keys).",
+    guidance: "Authoritative contextual tone sliders 0–100 for formality, energy, warmth, confidence, complexity and optional humor. Do not generate a competing legacy attribute set.",
     upsert_tool: "upsert_brand_kit_expression",
     preview_tool: "preview_brand_kit_expression_update",
   },
@@ -165,8 +166,33 @@ export const MCP_FIELD_REGISTRY: Record<string, McpFieldMeta> = {
   },
   verbal_style: {
     type: "object",
-    example: { sentence_structure: "Short and punchy", vocabulary_level: "8th grade", punctuation_style: "Minimal" },
-    guidance: "Flat verbal style fields or slot-packed templates in the app; prefer sentence_structure, vocabulary_level, punctuation_style for MCP.",
+    example: {
+      slot_1: {
+        name: "Default voice",
+        use_when: "General marketing copy",
+        sentence_structure: "Short and punchy",
+        vocabulary_level: "8th grade",
+        punctuation_style: "Minimal",
+      },
+    },
+    guidance:
+      "Keyed by slot: slot_1 … slot_5, each a full template { name, use_when, sentence_structure, vocabulary_level, punctuation_style, grammar_preferences, formatting, digital_elements, content_patterns }. Only the slots you send are written. A flat payload is stored as slot_1; a payload in any other shape is rejected rather than written, because it would erase the stored slots.",
+    upsert_tool: "upsert_brand_kit_expression",
+    preview_tool: "preview_brand_kit_expression_update",
+  },
+  visual_style: {
+    type: "object",
+    example: {
+      slot_1: {
+        name: "Default look",
+        use_when: "Social and web imagery",
+        aesthetic: "Clean and geometric",
+        color_usage: "Primary on light surfaces",
+        layout: "Generous whitespace, 12-column grid",
+      },
+    },
+    guidance:
+      "Keyed by slot: slot_1 … slot_5, each a full template { name, use_when, aesthetic, imagery_guidelines, color_usage, photography, illustration, iconography, layout, graphic_elements, motion }. Only the slots you send are written. A flat payload is stored as slot_1; a payload in any other shape is rejected rather than written, because it would erase the stored slots.",
     upsert_tool: "upsert_brand_kit_expression",
     preview_tool: "preview_brand_kit_expression_update",
   },
@@ -174,15 +200,19 @@ export const MCP_FIELD_REGISTRY: Record<string, McpFieldMeta> = {
 
   behavioral_constraints: {
     type: "array",
-    example: ["Never make unverified claims", "Always disclose AI-generated content when required"],
-    guidance: "Array of plain-string rules (not { rule, severity } objects).",
+    example: { add: [{ text: "Never make unverified claims" }, { text: "Always disclose AI-generated content when required" }] },
+    guidance: "One card per rule: { id, text }. To add send { add: [{ text }] } (a plain string is also accepted). To edit send { update: [{ id, text }] } with the id from a read. To retire send { archive: [id] }. Never send a shorter list: it is refused.",
     upsert_tool: "upsert_brand_kit_governance",
     preview_tool: "preview_brand_kit_governance_update",
   },
   negative_directory: {
-    type: "object",
-    example: { forbidden_words: ["cheap", "easy"], forbidden_phrases: ["guaranteed results"] },
-    guidance: "Words and phrases the brand must avoid.",
+    type: "array",
+    example: [
+      { term: "cheap", category: "marketing_speak", reason: "Undercuts the premium positioning" },
+      { term: "guaranteed results", category: "sales_language", reason: "Unsupportable claim" },
+    ],
+    guidance:
+      "Array of { term (required), category (required: marketing_speak | pretentious | sales_language | jargon | offensive | other), platform_context?, reason?, owner? (brand, the default, or operator: your house style, applied only to content you produce) }. The legacy { forbidden_words, forbidden_phrases } object is still normalized on write but is deprecated — do not send it.",
     upsert_tool: "upsert_brand_kit_governance",
     preview_tool: "preview_brand_kit_governance_update",
   },
@@ -195,7 +225,7 @@ export const MCP_FIELD_REGISTRY: Record<string, McpFieldMeta> = {
       ],
       preferences: { active_voice: true, readability_level: "grade 8" },
     },
-    guidance: "Canonical shape: { constraints: [{ rule, applies_to? }, ...], preferences?: {...} }. The server auto-wraps legacy shapes (bare arrays, { rules: [...] }, flat key/value objects) into this form before write — the DB enforces the wrapped shape via brand_kit_governance_writing_constraints_wrapped_check.",
+    guidance: "Canonical shape: { constraints: [{ rule, applies_to?, owner? }, ...], preferences?: {...} }. owner is brand (default) or operator (your house style, applied only to content you produce, never to the brand's own copy). The server auto-wraps legacy shapes (bare arrays, { rules: [...] }, flat key/value objects) into this form before write — the DB enforces the wrapped shape via brand_kit_governance_writing_constraints_wrapped_check.",
     upsert_tool: "upsert_brand_kit_governance",
     preview_tool: "preview_brand_kit_governance_update",
   },
@@ -260,11 +290,13 @@ export const MCP_AGENT_HINTS = {
   scopes:
     "MCP keys use global scopes only: read, brand_kit:write (all sections), knowledge_files:write. There are no per-section scope toggles in Settings.",
   claude_approval:
-    "If Claude shows 'No approval received', that is the Claude client blocking a write-classified tool — not a Brand Kit OS section permission. Use preview_* tools to diff without approval, then upsert_* after the user approves.",
+    "If Claude shows 'No approval received', that is the Claude client's write-tool approval UI, not a Brand Kit OS permission error: the call never reached our server. Approval is decided per TOOL from its MCP annotations, never per ARGUMENT. Passing dry_run: true to a write tool does NOT avoid the prompt, because the tool is still annotated readOnlyHint: false. Only a separately annotated read-only tool previews without approval. Those are: preview_brand_kit_core_update, preview_brand_kit_personality_update, preview_brand_kit_expression_update, preview_brand_kit_governance_update, preview_generate_audience_persona, preview_generate_ai_persona, preview_brand_kit_competitor_create. For adding a competitor, call preview_brand_kit_competitor_create instead of create_brand_kit_competitor with dry_run: true; add skip_scrape: true to skip the live site fetch and return immediately. Products, customer profiles, company ICPs, SEO and expression examples still have NO read-only preview tool, so their dry_run path needs the same approval as their commit path.",
+  claude_approval_persistent:
+    "If approval fails repeatedly on ONE family of tools while other writes succeed, compare how long the calls take rather than what they write. Tools that scrape live sites (create_brand_kit_competitor, accept_brand_kit_competitors, and batch_call wrapping either) run outbound HTTP before returning and are the slowest calls on this server; plain section upserts do no outbound work and return in milliseconds. Also check whether the client can surface an approval dialog at all: in a scheduled, background or headless run there is nobody to answer it, and every write tool fails this way by design.",
   server_errors:
     "Brand Kit OS returns scope_denied (missing brand_kit:write), access_denied (not owner/admin on kit), validation_error, or db_error — never 'No approval received'.",
   workflow:
-    "Recommended: get_brand_kit_completeness → preview_*_update → upsert_* with dry_run if supported → upsert_* commit after user approval.",
+    "Recommended: get_brand_kit_completeness → preview_*_update (read-only, no approval) → upsert_* commit after user approval. For sections with no preview_* tool, dry_run is still a write-annotated call and needs approval just like the commit.",
 };
 
 /** JSON schema fragment text for fill-brand-gaps and docs */
@@ -273,9 +305,11 @@ export function buildGapFillShapeHint(): string {
 - core.taglines: [{ "tagline": "...", "use_when": "..." }]
 - core.brand_promises: [{ "title": "...", "description": "..." }]
 - core.brand_story: { "origin_story", "founder_story", "customer_stories": [{ "title", "story" }], "future_story" }
-- personality.personality_traits: [{ "title", "description", "tags"? }]
+- personality.personality_traits: [{ "title", "description", "but_not"?, "example"?, "tags"? }]
 - personality.brand_principles: [{ "name", "action", "tags"?, "use_case"? }]
-- expression.tone_dimensions: { "formality", "energy", "warmth", "confidence", "complexity" } (0-100 each)
-- governance.behavioral_constraints: string[]`;
+- expression.tone_dimensions: { "formality", "energy", "warmth", "confidence", "complexity", "humor"? } (0-100 each)
+- governance.behavioral_constraints: [{ "text": "..." }]
+- governance.usage_guidelines: [{ "text": "..." }]
+Only return NEW entries for list fields: they are added to what the kit already holds, never replacing it. Do not include "id".`;
 }
 

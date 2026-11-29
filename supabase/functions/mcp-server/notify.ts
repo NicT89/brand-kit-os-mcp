@@ -79,13 +79,25 @@ export function buildNotifyContext(opts: {
   writer: SseWriter | null;
   requestId: string;
   progressToken: string | number | undefined;
-  sessionLogLevel: LogLevel;
+  /**
+   * Minimum level to emit. null emits no notifications/message at all: an MCP
+   * 2026-07-28 request that did not send `io.modelcontextprotocol/logLevel`
+   * ("servers MUST NOT emit notifications/message for requests that did not
+   * include this field").
+   */
+  sessionLogLevel: LogLevel | null;
+  /**
+   * Only send progress when the request carried a progressToken (2026-07-28).
+   * Legacy requests keep the old fallback of using the request id as token.
+   */
+  progressRequiresToken?: boolean;
 }): NotifyContext {
   let lastLog = 0;
   let lastProgress = 0;
   return {
     log: async (level, message, data) => {
       if (!opts.writer || opts.writer.isClosed()) return;
+      if (opts.sessionLogLevel === null) return;
       if (!meetsLevel(level, opts.sessionLogLevel)) return;
       const urgent = URGENT_LEVELS.has(level);
       const now = Date.now();
@@ -101,6 +113,7 @@ export function buildNotifyContext(opts: {
     },
     progress: async (current, total, message) => {
       if (!opts.writer || opts.writer.isClosed()) return;
+      if (opts.progressRequiresToken && opts.progressToken === undefined) return;
       const isComplete = total !== undefined && current >= total;
       const now = Date.now();
       if (!isComplete && now - lastProgress < THROTTLE_MS) return;

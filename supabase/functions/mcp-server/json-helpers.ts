@@ -8,6 +8,8 @@
  * shape we hoped for. This helper normalizes all of those shapes so the
  * caller can always `.slice` / `.map` without crashing.
  */
+import { withActiveCards } from "../_shared/section-writes.ts";
+
 export function toJsonArray(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (value && typeof value === "object") {
@@ -33,7 +35,9 @@ export function normalizeGovernanceForRead<T extends Record<string, unknown> | n
   row: T,
 ): T {
   if (!row || typeof row !== "object") return row;
-  const normalized = { ...row } as Record<string, unknown>;
+  // Active cards first: archived cards are hidden from every governance read,
+  // and plain-string entries come back as cards with ids.
+  const normalized = withActiveCards("brand_kit_governance", { ...row }) as Record<string, unknown>;
   for (const field of GOVERNANCE_ARRAY_FIELDS) {
     if (field in normalized) {
       normalized[field] = toJsonArray(normalized[field]);
@@ -94,6 +98,8 @@ interface NegativeDirectoryRow {
   platform_context?: string;
   reason?: string;
   source?: string;
+  /** "operator" marks house style, applied only to content the operator produces. Absent means brand. */
+  owner?: "brand" | "operator";
 }
 
 function makeNegativeDirectoryItem(
@@ -108,6 +114,7 @@ function makeNegativeDirectoryItem(
     platform_context: extra.platform_context,
     reason: extra.reason,
     source: extra.source || "mcp_import",
+    ...(extra.owner === "operator" ? { owner: "operator" as const } : {}),
   };
 }
 
@@ -125,14 +132,19 @@ export function normalizeNegativeDirectoryForRead(value: unknown): NegativeDirec
           const term = typeof obj.term === "string" ? obj.term.trim() : "";
           if (!term) return null;
           const cat = (typeof obj.category === "string" ? obj.category : "other") as NegativeDirectoryCategory;
-          return makeNegativeDirectoryItem(term, cat, {
+          // Keep every other key on the card (archive flags, fields added
+          // later): rebuilding from a fixed list silently dropped them.
+          // owner is re-derived below (only "operator" is trusted), so it is not carried over raw.
+          const { platformContext: _pc, owner: _owner, ...rest } = obj;
+          return { ...rest, ...makeNegativeDirectoryItem(term, cat, {
             id: typeof obj.id === "string" ? obj.id : undefined,
             platform_context: typeof obj.platform_context === "string"
               ? obj.platform_context
               : (typeof obj.platformContext === "string" ? (obj.platformContext as string) : undefined),
             reason: typeof obj.reason === "string" ? obj.reason : undefined,
             source: typeof obj.source === "string" ? obj.source : undefined,
-          });
+            owner: obj.owner === "operator" ? "operator" : undefined,
+          }) };
         }
         return null;
       })

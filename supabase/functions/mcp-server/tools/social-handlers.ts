@@ -12,7 +12,8 @@ import { ACCESS_DENIED_RECOVERY, toolError } from "../tool-errors.ts";
 import { assertBrandKitMcpWriteAllowed, assertMcpWriteConfirmation, validateUuidParam } from "../validation.ts";
 import { assertBrandKitSectionScope } from "../scope-gate.ts";
 import { verifyBrandKitAccess } from "../brand-access.ts";
-import { callInternalFunction } from "./internal-call.ts";
+import { callInternalFunction, internalRateLimitError } from "./internal-call.ts";
+import { creditsForSocialScrape } from "../../_shared/social-actors.ts";
 
 const SUPPORTED_PLATFORMS = ["instagram", "linkedin", "facebook", "tiktok", "youtube", "twitter"];
 const MAX_POSTS_PER_RUN = 200;
@@ -23,8 +24,8 @@ function jsonResult(payload: unknown) {
 }
 
 export const socialHandlers: Record<string, ToolHandler> = {
-  scrape_brand_kit_social_profile: async ({ args, userId, supabaseAdmin, scopes, log }) => {
-    const scopeDenied = assertBrandKitSectionScope(scopes, "social_profiles");
+  scrape_brand_kit_social_profile: async ({ args, userId, supabaseAdmin, scopes, log, provenanceHeader }) => {
+    const scopeDenied = assertBrandKitSectionScope(scopes, "visuals");
     if (scopeDenied) return scopeDenied;
 
     const idRes = validateUuidParam(args.brand_kit_id, "brand_kit_id");
@@ -44,7 +45,7 @@ export const socialHandlers: Record<string, ToolHandler> = {
     }
 
     const scrapeKind = args.scrape_type === "posts" ? "posts" : "profile";
-    const profileType = args.profile_type === "personal" ? "personal" : "company";
+    const profileType = "company"; // personal profiles are no longer tied to brand kits
     const limitRaw = typeof args.results_limit === "number" ? args.results_limit : 50;
     const resultsLimit = Math.min(Math.max(Math.trunc(limitRaw), 1), MAX_POSTS_PER_RUN);
 
@@ -64,7 +65,11 @@ export const socialHandlers: Record<string, ToolHandler> = {
         profile_url: url,
         scrape_type: scrapeKind,
         results_limit: scrapeKind === "posts" ? resultsLimit : 1,
-        credits_estimate: scrapeKind === "posts" ? Math.ceil(resultsLimit / 10) : 1,
+        // Priced with the same per-item rate the scraper actually charges
+        // (0.25 credits/post, rounded up) — the old flat limit/10 formula
+        // under-estimated real charges by 6x or more.
+        credits_estimate: scrapeKind === "posts" ? creditsForSocialScrape("posts", resultsLimit) : 0,
+        credits_estimate_note: "Estimate assumes the scrape returns the full results_limit; actual charges are per post returned.",
         next_call: { confirm: true },
       });
     }
@@ -77,8 +82,10 @@ export const socialHandlers: Record<string, ToolHandler> = {
       "social-profile-scrape",
       { brandKitId, platform, profileType, url, scrapeType: scrapeKind, resultsLimit },
       userId,
+      { provenance: provenanceHeader },
     );
     if (!result.ok) {
+      if (result.status === 429) return internalRateLimitError(result);
       return toolError(result.error, {
         code: result.status === 402 || result.status === 403 ? "access_denied" : "internal_error",
         retryable: result.status >= 500,

@@ -1,14 +1,24 @@
+import { withActiveCardsAll } from "../../_shared/section-writes.ts";
+import { cardListSpec, cardText } from "../../_shared/card-ops.ts";
 import type { ToolHandler } from "./types.ts";
 import { ACCESS_DENIED_RECOVERY, toolError } from "../tool-errors.ts";
-import { normalizeGovernanceForRead, toJsonArray } from "../json-helpers.ts";
+import { normalizeGovernanceForRead, normalizeNegativeDirectoryForRead, toJsonArray } from "../json-helpers.ts";
 import { verifyBrandKitAccess } from "../brand-access.ts";
-import { describeToneDimensions } from "../../_shared/tone-dimensions.ts";
+import { describeToneDimensions, resolveExpressionTone, VOICE_TONE_SEMANTICS } from "../../_shared/tone-dimensions.ts";
 import { applyPlatformOverrides, fetchPlatformOverrides } from "./platform-expression.ts";
+import { recordAuditFields } from "../audit.ts";
+import {
+  BRAND_CONTEXT_TASK_TYPE_IDS,
+  getBrandContextTaskType,
+  isBundleTaskType,
+  sectionsForTaskType,
+  taskTypeUsageAudit,
+} from "../../_shared/brand-context-task-types.ts";
 
 
 export const readContextHandlers: Record<string, ToolHandler> = {
   get_brand_context_for_agent: async (ctx) => {
-    const { args, userId, supabaseAdmin } = ctx;
+    const { args, userId, supabaseAdmin, requestId } = ctx;
     const { brand_kit_id, task_type, persona_name, platform, include_knowledge_index } = args as {
       brand_kit_id?: string;
       task_type?: string;
@@ -16,10 +26,24 @@ export const readContextHandlers: Record<string, ToolHandler> = {
       platform?: string;
       include_knowledge_index?: boolean;
     };
+    // Every call records its task_type and platform (recognised or not) on the
+    // request log, so request types the registry lacks show up in
+    // mcp_request_logs (resource_type = 'brand_context').
+    await recordAuditFields(supabaseAdmin, requestId, taskTypeUsageAudit(task_type, platform));
     if (!brand_kit_id || !task_type) {
       return toolError("brand_kit_id and task_type are required", {
         code: "validation_error",
-        recovery: "Provide both brand_kit_id (UUID) and task_type (one of content_generation, content_creation, voice_check, campaign_planning, product_messaging, persona_embodiment, competitive_analysis).",
+        recovery: `Provide both brand_kit_id (UUID) and task_type (one of ${BRAND_CONTEXT_TASK_TYPE_IDS.join(", ")}).`,
+      });
+    }
+    // An unknown task_type used to fall back to a summary-only bundle without
+    // saying so, so a typo returned almost nothing and looked like success.
+    if (!getBrandContextTaskType(task_type)) {
+      return toolError(`task_type ${JSON.stringify(task_type)} is not valid. Valid values: ${BRAND_CONTEXT_TASK_TYPE_IDS.join(", ")}.`, {
+        code: "validation_error",
+        tool: "get_brand_context_for_agent",
+        field: "task_type",
+        recovery: `Use one of: ${BRAND_CONTEXT_TASK_TYPE_IDS.join(", ")}. content_generation is the bundle for writing.`,
       });
     }
     const hasAccess = await verifyBrandKitAccess(brand_kit_id, userId, supabaseAdmin);
@@ -27,24 +51,8 @@ export const readContextHandlers: Record<string, ToolHandler> = {
       return toolError("Access denied to this brand kit", { code: "access_denied", recovery: ACCESS_DENIED_RECOVERY });
     }
 
-    const sectionMap: Record<string, string[]> = {
-      content_generation: ["summary", "expression", "governance", "audience", "personality", "examples", "knowledge_index"],
-      content_creation: ["summary", "expression", "governance", "audience"],
-      voice_check: ["summary", "expression", "governance", "personality"],
-      campaign_planning: ["summary", "expression", "audience", "products", "governance"],
-      product_messaging: ["summary", "products", "audience", "expression", "governance"],
-      persona_embodiment: ["summary", "expression", "governance", "personas"],
-      competitive_analysis: ["summary", "products", "competitors", "core"],
-      // Bundle tasks — return pre-assembled `bundle` object for one-call retrieval.
-      visual: ["summary", "visuals", "logos", "personality", "knowledge_index"],
-      audience: ["summary", "audience", "personas", "personality", "knowledge_index"],
-      competitive: ["summary", "core", "products", "competitors", "expression", "knowledge_index"],
-      governance: ["summary", "governance", "compliance", "expression", "knowledge_index"],
-      health: ["summary", "core", "expression", "governance", "audience", "products", "personality", "personas", "competitors", "visuals", "logos", "knowledge_index"],
-    };
-    const bundleTasks = new Set(["content_generation", "visual", "audience", "competitive", "governance", "health"]);
-
-    const needed = sectionMap[task_type as string] || ["summary"];
+    // Section lists live in _shared/brand-context-task-types.ts (the registry).
+    const needed: string[] = [...sectionsForTaskType(task_type)];
     const platformLc = platform ? String(platform).toLowerCase().trim() : null;
 
     // Filter helper: keep items whose `platform` field is null/undefined/"all" or matches
@@ -67,25 +75,31 @@ export const readContextHandlers: Record<string, ToolHandler> = {
     }
     if (needed.includes("governance")) {
       fetches.governance = supabaseAdmin.from("brand_kit_governance").select("behavioral_constraints, negative_directory, writing_constraints, drift_prevention_prompts").eq("brand_kit_id", brand_kit_id).maybeSingle();
+      fetches.antiSlop = supabaseAdmin.from("brand_kit_anti_slop_rules").select("rule_type, value, replacement, reason, severity, limit_count, every_n_paragraphs, platforms").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false);
     }
     if (needed.includes("audience")) {
-      fetches.audience = supabaseAdmin.from("brand_kit_target_audience").select("persona_name, persona_type, is_primary, demographics, goals_motivations, frustrations_pain_points, preferred_channels, core_motivation, buying_behavior").eq("brand_kit_id", brand_kit_id);
+      // `source` rides along so a content agent can tell an extracted fact from
+      // a generated one. Without it every persona read as equally verified.
+      fetches.audience = supabaseAdmin.from("brand_kit_target_audience").select("persona_name, persona_type, is_primary, source, demographics, goals_motivations, frustrations_pain_points, preferred_channels, core_motivation, buying_behavior").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false);
     }
     if (needed.includes("products")) {
-      fetches.products = supabaseAdmin.from("brand_kit_products").select("name, type, usp, description, key_benefits, competitive_differentiation").eq("brand_kit_id", brand_kit_id);
+      fetches.products = supabaseAdmin.from("brand_kit_products").select("name, type, usp, short_description, description, key_benefits, competitive_differentiation, product_url, product_urls:brand_kit_product_urls(url,label,is_primary)").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false);
+    }
+    if(needed.includes('products') || needed.includes('audience')) {
+      fetches.partners=supabaseAdmin.from('brand_kit_partners').select('name,partner_type,description,website_url,relationship_status,evidence_sources,source').eq('brand_kit_id',brand_kit_id).is('archived_at', null).eq('exclude_from_agent_context', false);
     }
     if (needed.includes("personality")) {
       fetches.personality = supabaseAdmin.from("brand_kit_personality").select("personality_traits, brand_values").eq("brand_kit_id", brand_kit_id).maybeSingle();
     }
     if (needed.includes("competitors")) {
-      fetches.competitors = supabaseAdmin.from("brand_kit_competitors").select("name, tagline, value_propositions, brand_personality").eq("brand_kit_id", brand_kit_id);
+      fetches.competitors = supabaseAdmin.from("brand_kit_competitors").select("name, tagline, value_propositions, brand_personality").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false);
     }
     if (needed.includes("personas")) {
-      const personaQuery = supabaseAdmin.from("brand_kit_personas").select("*").eq("brand_kit_id", brand_kit_id).eq("is_active", true);
+      const personaQuery = supabaseAdmin.from("brand_kit_personas").select("*").eq("brand_kit_id", brand_kit_id).eq("is_active", true).is("archived_at", null).eq("exclude_from_agent_context", false);
       fetches.personas = persona_name ? personaQuery.ilike("name", `%${persona_name}%`) : personaQuery;
     }
     if (needed.includes("examples")) {
-      let exQ = supabaseAdmin.from("expression_examples").select("platform, source, context_type, original_content, user_response").eq("brand_kit_id", brand_kit_id);
+      let exQ = supabaseAdmin.from("expression_examples").select("platform, source, context_type, original_content, user_response").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false);
       if (platformLc) exQ = exQ.ilike("platform", platformLc);
       fetches.examples = exQ;
     }
@@ -94,6 +108,8 @@ export const readContextHandlers: Record<string, ToolHandler> = {
         .from("user_knowledge_file_uploads")
         .select("id, title, description, relevance_hint, tags, category, platform_context")
         .eq("brand_kit_id", brand_kit_id)
+        .is("archived_at", null)
+        .eq("exclude_from_agent_context", false)
         .order("created_at", { ascending: false });
     }
     if (needed.includes("visuals")) {
@@ -108,6 +124,8 @@ export const readContextHandlers: Record<string, ToolHandler> = {
         .from("brand_kit_logo_assets")
         .select("asset_key, label, url, description, usage_guidelines, is_default, sort_order")
         .eq("brand_kit_id", brand_kit_id)
+        .is("archived_at", null)
+        .eq("exclude_from_agent_context", false)
         .order("sort_order", { ascending: true });
     }
     if (needed.includes("compliance")) {
@@ -116,11 +134,24 @@ export const readContextHandlers: Record<string, ToolHandler> = {
         .select("*");
     }
 
+    // What was actually read, named for the caller. The registry's section
+    // list under-reported: summary always loads expression, and products or
+    // audience also load partners.
+    const FETCH_SECTION: Record<string, string> = {
+      bk: "brand", core: "core", expression: "expression", governance: "governance", antiSlop: "anti_slop_rules",
+      audience: "audience", products: "products", partners: "partners", personality: "personality",
+      competitors: "competitors", personas: "personas", examples: "examples", knowledge: "knowledge_index",
+      visuals: "visuals", logos: "logos", compliance: "compliance",
+    };
+    const sectionsLoaded = Object.keys(fetches).map((k) => FETCH_SECTION[k] ?? k);
+
     const resolved: Record<string, unknown> = {};
     for (const [key, promise] of Object.entries(fetches)) {
       const { data } = await promise;
       resolved[key] = data;
     }
+    // Active cards only, everywhere below: archived cards never reach an agent.
+    Object.assign(resolved, withActiveCardsAll({ core: resolved.core, personality: resolved.personality, expression: resolved.expression }));
 
     // Platform overrides live on social_profiles.expression_overrides. A caller
     // that names a platform gets the voice the user configured for it, not the
@@ -143,7 +174,8 @@ export const readContextHandlers: Record<string, ToolHandler> = {
 
 
     // Reorder verbal_style slots for platform if provided
-    const expression = resolved.expression as Record<string, unknown> | null;
+    const rawExpression = resolved.expression as Record<string, unknown> | null;
+    const expression = rawExpression ? resolveExpressionTone(rawExpression) : null;
     if (expression && platformLc && expression.verbal_style && typeof expression.verbal_style === "object") {
       const vs = expression.verbal_style as Record<string, unknown>;
       const entries = Object.entries(vs);
@@ -159,7 +191,12 @@ export const readContextHandlers: Record<string, ToolHandler> = {
 
     // Apply platform filter to governance arrays
     const rawGov = normalizeGovernanceForRead(resolved.governance as Record<string, unknown> | null);
-    const governance = rawGov ? { ...rawGov } : null;
+    const governance: Record<string, unknown> | null = rawGov ? { ...rawGov } : null;
+    if (governance) {
+      // Anti-slop rules are part of the writing rules an agent must obey.
+      const slop = Array.isArray(resolved.antiSlop) ? (resolved.antiSlop as Array<{ platforms?: string[] | null }>) : [];
+      governance.anti_slop_rules = slop.filter((r) => !platformLc || !r.platforms?.length || r.platforms.some((p) => p.toLowerCase() === platformLc));
+    }
     if (governance && platformLc) {
       for (const key of ["behavioral_constraints", "writing_constraints", "drift_prevention_prompts"]) {
         const arr = governance[key];
@@ -194,6 +231,7 @@ export const readContextHandlers: Record<string, ToolHandler> = {
     ].filter(Boolean);
 
     if (expression) {
+      lines.push(`\n${VOICE_TONE_SEMANTICS.voice}\n${VOICE_TONE_SEMANTICS.tone}`);
       if (expression.tone_of_voice) lines.push(`\n## Tone of Voice\n${JSON.stringify(expression.tone_of_voice)}`);
       if (expression.tone_dimensions) {
         const described = describeToneDimensions(expression.tone_dimensions as Record<string, unknown>);
@@ -201,31 +239,54 @@ export const readContextHandlers: Record<string, ToolHandler> = {
         lines.push(`**Tone Dimensions:** ${JSON.stringify(payload)}`);
       }
       if (expression.verbal_style) lines.push(`**Verbal Style:** ${JSON.stringify(expression.verbal_style)}`);
-      if (expression.preferred_terminology) lines.push(`**Preferred Terms:** ${JSON.stringify(expression.preferred_terminology)}`);
+      if (expression.preferred_terminology) lines.push(`**Preferred Terms:** ${JSON.stringify(Array.isArray(expression.preferred_terminology) ? (expression.preferred_terminology as Record<string, unknown>[]).map((t) => (t && typeof t === "object" ? (({ id: _id, ...rest }) => rest)(t) : t)) : expression.preferred_terminology)}`);
     }
 
 
     if (governance) {
       lines.push("\n## Governance Rules");
       if (Array.isArray(governance.behavioral_constraints) && governance.behavioral_constraints.length) {
-        lines.push(`**Constraints:**\n${(governance.behavioral_constraints as Record<string, string>[]).map((c) => `- ${c.rule || c}`).join("\n")}`);
+        lines.push(`**Constraints:**\n${(governance.behavioral_constraints as Record<string, string>[]).map((c) => `- ${cardText(c, cardListSpec("brand_kit_governance.behavioral_constraints"))}`).join("\n")}`);
       }
       if (Array.isArray(governance.writing_constraints) && governance.writing_constraints.length) {
         lines.push(`**Writing Rules:** ${JSON.stringify(governance.writing_constraints)}`);
       }
       if (Array.isArray(governance.drift_prevention_prompts) && governance.drift_prevention_prompts.length) {
-        lines.push(`**Drift Prevention:** ${JSON.stringify(governance.drift_prevention_prompts)}`);
+        lines.push(`**Drift Prevention:**\n${(governance.drift_prevention_prompts as unknown[]).map((d) => `- ${cardText(d, cardListSpec("brand_kit_governance.drift_prevention_prompts"))}`).join("\n")}`);
       }
-      const negativeDirectory = governance.negative_directory as { forbidden_words?: string[] } | undefined;
-      if (negativeDirectory?.forbidden_words?.length) {
-        lines.push(`**Never use:** ${negativeDirectory.forbidden_words.join(", ")}`);
+      // The canonical shape is Array<{term, category, …}>; the legacy
+      // `{forbidden_words: []}` object is converted to it by
+      // normalizeNegativeDirectoryForRead. Reading `.forbidden_words` off the
+      // canonical array yielded undefined, so this line was never emitted and
+      // every agent pulling brand context received zero banned terms.
+      const slopRules = Array.isArray(governance.anti_slop_rules) ? (governance.anti_slop_rules as Array<{ rule_type: string; value: string; severity?: string; replacement?: string | null }>) : [];
+      if (slopRules.length) {
+        lines.push(`**Anti-slop rules:** ${slopRules.map((r) => `${r.severity === "soft" ? "[soft]" : "[hard]"} ${r.rule_type}: ${r.value}${r.replacement ? ` -> ${r.replacement}` : ""}`).join("; ")}`);
+      }
+      const negativeDirectory = normalizeNegativeDirectoryForRead(governance.negative_directory);
+      if (negativeDirectory.length) {
+        lines.push(
+          `**Never use:** ${negativeDirectory.map((item) => item.reason ? `${item.term} (${item.reason})` : item.term).join(", ")}`,
+        );
       }
     }
 
     const personality = resolved.personality as Record<string, unknown[]> | null;
     if (personality) {
       if (Array.isArray(personality.personality_traits) && personality.personality_traits.length) {
-        const traits = (personality.personality_traits as Record<string, string>[]).map((t) => t.title || t.name).filter(Boolean).join(", ");
+        // A trait with its "but not" line and an example is something an agent can
+        // apply; a bare label is not, so render the pair whenever the kit has one.
+        const traits = (personality.personality_traits as Record<string, string>[])
+          .map((t) => {
+            const title = t.title || t.name;
+            if (!title) return null;
+            let line = t.but_not ? `- **${title}**, but not ${t.but_not}` : `- **${title}**`;
+            if (t.description) line += `: ${t.description}`;
+            if (t.example) line += ` Sounds like: "${t.example}"`;
+            return line;
+          })
+          .filter(Boolean)
+          .join("\n");
         if (traits) lines.push(`\n## Personality Traits\n${traits}`);
       }
       if (Array.isArray(personality.brand_values) && personality.brand_values.length) {
@@ -237,17 +298,25 @@ export const readContextHandlers: Record<string, ToolHandler> = {
     if (Array.isArray(resolved.audience) && resolved.audience.length) {
       lines.push("\n## Target Audience");
       (resolved.audience as Record<string, unknown>[]).forEach((a) => {
-        lines.push(`**${a.persona_name}** (${a.persona_type}): ${a.core_motivation || ""} — Goals: ${(toJsonArray(a.goals_motivations) as string[]).slice(0, 2).join("; ")}`);
+        // Anything not human-authored is marked, so downstream copy can hedge
+        // on an inferred persona instead of treating it as established fact.
+        const provenance = typeof a.source === "string" && a.source && a.source !== "manual" ? ` [${a.source}]` : "";
+        lines.push(`**${a.persona_name}** (${a.persona_type})${provenance}: ${a.core_motivation || ""} — Goals: ${(toJsonArray(a.goals_motivations) as string[]).slice(0, 2).join("; ")}`);
       });
     }
 
     if (Array.isArray(resolved.products) && resolved.products.length) {
       lines.push("\n## Products & Services");
       (resolved.products as Record<string, unknown>[]).forEach((p) => {
-        lines.push(`**${p.name}** (${p.type || "N/A"}): ${p.usp || p.description || ""}`);
+        lines.push(`**${p.name}** (${p.type || "N/A"}): ${p.usp || p.short_description || p.description || ""}`);
+        if(Array.isArray(p.product_urls)) for(const value of p.product_urls){const source=value as Record<string,unknown>;lines.push(`Source: ${source.url}${source.is_primary?' (primary)':''}`);}
       });
     }
 
+    if(Array.isArray(resolved.partners)&&resolved.partners.length){
+      lines.push('\n## Partners');
+      for(const value of resolved.partners){const p=value as Record<string,unknown>;lines.push(`**${p.name}** (${p.partner_type}): ${p.description??''} — ${p.website_url??''}`);}
+    }
     if (Array.isArray(resolved.examples) && resolved.examples.length) {
       lines.push(`\n## Example Content${platformLc ? ` (${platformLc})` : ""}`);
       (resolved.examples as Record<string, unknown>[]).slice(0, 5).forEach((e) => {
@@ -296,7 +365,7 @@ export const readContextHandlers: Record<string, ToolHandler> = {
     const audience = (resolved.audience as unknown[]) ?? [];
 
     let bundle: Record<string, unknown> | undefined;
-    if (bundleTasks.has(task_type as string)) {
+    if (isBundleTaskType(task_type)) {
       switch (task_type) {
         case "content_generation":
           bundle = {
@@ -338,7 +407,9 @@ export const readContextHandlers: Record<string, ToolHandler> = {
           bundle = {
             governance,
             compliance_library: compliance,
-            writing_constraints: expression?.preferred_terminology ?? null,
+            // writing_constraints used to carry expression.preferred_terminology.
+            writing_constraints: governance?.writing_constraints ?? null,
+            preferred_terminology: expression?.preferred_terminology ?? null,
             knowledge_files: knowledgeFiltered ?? [],
           };
           break;
@@ -377,8 +448,9 @@ export const readContextHandlers: Record<string, ToolHandler> = {
           task_type,
           platform: platformLc,
           brand_kit_id,
-          sections_loaded: needed,
-          ...(bundle ? { bundle } : {}),
+          sections_requested: needed,
+          sections_loaded: platformOverrideInfo ? [...sectionsLoaded, "platform_overrides"] : sectionsLoaded,
+          ...(bundle ? { bundle: {...bundle, ...(resolved.partners?{partners:resolved.partners}:{})} } : {}),
           context: lines.join("\n"),
         }, null, 2),
       }],
@@ -404,6 +476,8 @@ export const readContextHandlers: Record<string, ToolHandler> = {
       .select("*")
       .eq("brand_kit_id", brand_kit_id)
       .eq("is_active", true)
+      .is("archived_at", null)
+      .eq("exclude_from_agent_context", false)
       .ilike("name", `%${persona_name}%`);
 
     if (!personas?.length) {

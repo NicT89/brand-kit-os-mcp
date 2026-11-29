@@ -1,4 +1,5 @@
 import { AI_GATEWAY_TIMEOUT_MS } from "./constants.ts";
+import { withActiveCards } from "../_shared/section-writes.ts";
 
 // Personality fields are returned under their DB-native names
 // (`personality_traits`, `brand_values`, `brand_principles`, `brand_moods`).
@@ -6,7 +7,9 @@ import { AI_GATEWAY_TIMEOUT_MS } from "./constants.ts";
 // `values`, `principles`, `moods`) which doubled response payload size for
 // no benefit — no consumer read the aliased keys.
 export function formatPersonality(data: Record<string, unknown>) {
-  return { ...data };
+  // Active cards only: archived traits, values, principles and moods never
+  // reach a reader or a prompt.
+  return withActiveCards("brand_kit_personality", { ...data });
 }
 
 export async function callAIGateway(systemPrompt: string, userPrompt: string): Promise<unknown> {

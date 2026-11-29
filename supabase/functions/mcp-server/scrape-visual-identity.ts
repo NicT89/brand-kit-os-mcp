@@ -6,7 +6,9 @@
 // is non-fatal: the competitor write proceeds with explicit fields only.
 
 const FIRECRAWL_API_URL = "https://api.firecrawl.dev/v1/scrape";
-const SCRAPE_TIMEOUT_MS = 10_000;
+const SCRAPE_TIMEOUT_MS = 45_000;
+/** Extraction is regex-heavy; unbounded HTML can exhaust the worker's CPU budget. */
+const MAX_HTML_CHARS = 1_500_000;
 const STYLESHEET_BUDGET_MS = 8_000;
 const MAX_STYLESHEETS = 5;
 const MAX_STYLESHEET_BYTES = 750_000;
@@ -63,7 +65,9 @@ export type ScrapeStatus =
   | "blocked"
   | "timeout"
   | "no_api_key"
-  | "no_data";
+  | "no_data"
+  | "error"
+  | "skipped";
 
 export type VisualIdentityResult = {
   brand_colors: string[];
@@ -574,7 +578,14 @@ async function fetchStylesheets(
 
 // ── Firecrawl call ──────────────────────────────────────────────────────────
 
-function emptyVisualIdentityResult(status: ScrapeStatus, reason?: string): VisualIdentityResult {
+/**
+ * A fully-shaped VisualIdentityResult with every field empty.
+ *
+ * Exported so callers that bypass the scrape entirely (an extraction that
+ * threw, or the `skip_scrape` fast-preview path) still return a well-formed
+ * result whose `scrape_status` explains why the fields are empty.
+ */
+export function emptyVisualIdentityResult(status: ScrapeStatus, reason?: string): VisualIdentityResult {
   return {
     brand_colors: [],
     fonts: [],
@@ -679,7 +690,7 @@ export async function scrapeVisualIdentity(
     clearTimeout(timer);
   }
 
-  return extractFromHtml(rawHtml, cssText);
+  return extractFromHtml(rawHtml.slice(0, MAX_HTML_CHARS), cssText.slice(0, MAX_HTML_CHARS));
 }
 
 // Exposed so tests can run the extraction pipeline against fixture HTML.
