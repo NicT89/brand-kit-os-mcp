@@ -8,6 +8,7 @@ import { verifyBrandKitAccess } from "../brand-access.ts";
 import { attachAssociations } from "../../_shared/object-associations.ts";
 import { attachPersonaEvidenceForRead } from "../../_shared/persona-evidence-rules.ts";
 import { summarizeRawScrape } from "../helpers.ts";
+import { SOCIAL_PROFILE_READ_COLUMNS } from "./section-read-handlers.ts";
 
 export const readBrandKitHandlers: Record<string, ToolHandler> = {
   get_brand_kit: async (ctx) => {
@@ -49,7 +50,8 @@ export const readBrandKitHandlers: Record<string, ToolHandler> = {
       supabaseAdmin.from("brand_kit_target_audience").select("*").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false),
       supabaseAdmin.from("brand_kit_personas").select("*").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false),
       supabaseAdmin.from("brand_kit_competitors").select("*").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false),
-      supabaseAdmin.from("social_profiles").select("id, platform, profile_type, profile_url, status, full_name, headline, about, biography, job_title, company_name, followers, following_count, is_business_account, profile_image_url, business_category, created_at").eq("brand_kit_id", brand_kit_id),
+      // Same columns and the same rule as sections: ["social_profiles"]: company profiles only.
+      supabaseAdmin.from("social_profiles").select(SOCIAL_PROFILE_READ_COLUMNS).eq("brand_kit_id", brand_kit_id).neq("profile_type", "personal"),
       supabaseAdmin.from("brand_kit_logo_assets").select("id, asset_key, label, url, description, long_description, usage_guidelines, image_width, image_height, file_type, is_default, sort_order, created_at").eq("brand_kit_id", brand_kit_id).is("archived_at", null).eq("exclude_from_agent_context", false).order("sort_order", { ascending: true }),
       // Product targeting moved off the product row into the association table,
       // so the aggregate has to join it back on or `products` silently loses

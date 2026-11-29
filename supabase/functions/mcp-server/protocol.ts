@@ -55,6 +55,31 @@ export const MODERN_METHODS: ReadonlySet<string> = new Set([
   "prompts/get",
 ]);
 
+/**
+ * Connection housekeeping: what a client sends to connect, reconnect and list
+ * what the server offers, not work on a brand kit. A successful one is not
+ * written to `mcp_request_logs`. Measured 2026-11-04: these were ~75% of all
+ * log rows (server/discover alone 47%), mostly one OAuth client reconnecting
+ * every five minutes, and they filled the "Account-level (no brand kit)" usage
+ * bucket. Failures on these methods are still logged.
+ */
+export const UNLOGGED_ON_SUCCESS_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "ping",
+  "server/discover",
+  "tools/list",
+  "prompts/list",
+  "resources/list",
+  "resources/templates/list",
+]);
+
+/** True when a request's terminal log row should be written. */
+export function shouldLogRequest(method: unknown, status: string): boolean {
+  if (status !== "success" || typeof method !== "string") return true;
+  if (method.startsWith("notifications/")) return false;
+  return !UNLOGGED_ON_SUCCESS_METHODS.has(method);
+}
+
 export interface ProtocolRejection {
   status: number;
   error: { code: number; message: string; data?: unknown };

@@ -15,6 +15,7 @@ import {
   buildVisualAssetPath,
   checkClaimedMime,
   checkContentMatchesClaim,
+  checkFileSize,
   checkQuota,
   pathBelongsTo,
   quotaErrorFromDb,
@@ -112,6 +113,8 @@ export async function reserveVisualAssetUpload(service: ServiceClient, input: {
   const mime = checkClaimedMime(mimeType);
   if (!mime.ok) return fail(415, mime.message ?? "Unsupported file type", "unsupported_type");
   if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0) return fail(400, "size_bytes must be a positive number", "validation_error");
+  const size = checkFileSize(input.sizeBytes);
+  if (!size.ok) return fail(413, size.message ?? "File too large", "file_too_large");
 
   const { data: kit } = await service.from("brand_kits").select("user_id, storage_used_bytes").eq("id", input.brandKitId).maybeSingle();
   if (!kit) return fail(404, "Brand kit not found", "not_found");

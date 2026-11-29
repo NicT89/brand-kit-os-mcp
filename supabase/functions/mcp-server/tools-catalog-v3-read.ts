@@ -91,10 +91,10 @@ export const V3_READ_TOOLS: ToolDef[] = [
           maxItems: MAX_LOGO_IDS,
           description: "logo_assets or visual_assets (one per call): return the full rows for these asset ids. visual_assets full rows add ai_analysis, vgl_schema and source_metadata.",
         },
-        platform: { type: "string", description: "platform_expressions only: return the expression merged with this platform's overrides, e.g. linkedin." },
+        platform: { type: "string", description: "platform_expressions: the expression merged with this platform's overrides, e.g. linkedin. reviews: one review site, e.g. g2." },
         filter: {
           type: "object",
-          description: "Optional list filters. knowledge_files: category, platform_context, tags (any match). customer_quotes: company_profile_id, include_proposed (also quotes waiting for review; not usable proof). attack_angles: persona_id, status. content_drafts: limit. visual_assets: media (image, video, audio), asset_type, tags (any match), limit (default 100, max 500).",
+          description: "Optional list filters. knowledge_files: category, platform_context, tags (any match). customer_quotes: company_profile_id, include_proposed (also quotes waiting for review; not usable proof). attack_angles: persona_id, status. content_drafts: limit. visual_assets: media (image, video, audio), asset_type, tags (any match), limit (default 100, max 500). reviews: competitor_id (\"own\" for the brand's sites), limit (reviews per site, default 20, max 100).",
           properties: {
             category: { type: "string" },
             platform_context: { type: "string" },
@@ -106,6 +106,7 @@ export const V3_READ_TOOLS: ToolDef[] = [
             limit: { type: "number" },
             media: { type: "string", enum: ["image", "video", "audio"] },
             asset_type: { type: "string", enum: ["logo", "product", "icon", "photo", "other"] },
+            competitor_id: { type: "string" },
           },
           additionalProperties: false,
         },
@@ -164,7 +165,7 @@ export const V3_READ_TOOLS: ToolDef[] = [
     name: "get_source_content",
     title: "Get Scraped Source Content",
     description:
-      "Reads source material the kit has already captured; it never fetches the web. source: scrape_runs (social scrape status, id = run id), social_posts (scraped posts; platform, limit), content_library (blog index; limit, offset, search, import_status; or one article by id, url or slug), raw_scrape (stored website scrape; id = post id, path, fields). Returns the stored rows. Free.",
+      "Reads source material the kit has already captured; it never fetches the web. source: scrape_runs (social scrape status, id = run id), social_posts (scraped posts with up to 20 comments each and media paths; platform, limit), content_library (blog index; limit, offset, search, import_status; or one article by id, url or slug), raw_scrape (stored website scrape; id = post id, path, fields). Returns the stored rows. Free.",
     inputSchema: {
       type: "object",
       properties: {

@@ -7,7 +7,7 @@ that exposes **36 tools** for reading and writing your brand voice, audience, pe
 messaging, governance rules, knowledge files, and visual identity, so AI output stays on-brand,
 every time, across every tool.
 
-- **Server version:** `v3.0.0-alpha.27` · MCP protocol `2026-07-28` and `2024-11-05`
+- **Server version:** `v3.0.0-alpha.30` · MCP protocol `2026-07-28` and `2024-11-05`
 - **Remote endpoint:** `https://www.brandkitos.com/mcp`
 - **Auth:** OAuth 2.0 (recommended) or API key (`Authorization: Bearer bk_...`)
 
@@ -116,7 +116,7 @@ the docs page.
 
 ## Versioning
 
-The server is versioned with `SERVER_VERSION` (currently `v3.0.0-alpha.27`). Client tool caches are
+The server is versioned with `SERVER_VERSION` (currently `v3.0.0-alpha.30`). Client tool caches are
 keyed to it: reconnect (or the version bump) refreshes the tool list. See
 [`CHANGELOG.md`](./CHANGELOG.md). This repository is re-published on every server release.
 

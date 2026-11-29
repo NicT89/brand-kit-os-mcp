@@ -258,7 +258,22 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, PROTOCOL_VE
 // 3.0.0-alpha.27: manage_visual_asset finalize also reads `generation` sent
 //         as a JSON string, which a client with a tool list cached from before
 //         alpha.26 sends because it does not know the field is an object.
-export const SERVER_VERSION = "3.0.0-alpha.27";
+// 3.0.0-alpha.28: get_brand_kit gains sections: ["reviews"] (review sites
+//         for the brand and its competitors, with their reviews; filter
+//         competitor_id, limit). social_profiles returns the company detail
+//         columns (tagline, industry, headquarters, size, founded, website)
+//         and "all" no longer includes personal profiles. get_source_content
+//         social_posts carries comments (capped at 20) and media paths.
+// 3.0.0-alpha.29: no tool change. Successful connection housekeeping
+//         (initialize, ping, server/discover, */list, notifications) is no
+//         longer written to mcp_request_logs; failures still are.
+// 3.0.0-alpha.30: get_brand_kit sections: ["reviews"] returns every piece of
+//         review metadata the scrape stored (pros, cons, the reviewer's job
+//         title, industry and company size, sub-ratings, incentivized,
+//         switching and alternatives), read from `extra` where the columns
+//         are empty, and leaves out empty keys (tools/review-compact.ts).
+//         Each review's shape changes: reviewer fields nest under `reviewer`.
+export const SERVER_VERSION = "3.0.0-alpha.30";
 
 export const AI_GATEWAY_TIMEOUT_MS = 60_000;
 export const TOOL_CALL_TIMEOUT_MS = 90_000;
