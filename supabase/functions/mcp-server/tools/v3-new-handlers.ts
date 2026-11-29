@@ -11,6 +11,8 @@
  *   cancel_visual_asset_upload       manage_visual_asset action=cancel
  *   review_records                    review_records (its own tool)
  *   get_run                           get_run (its own read tool)
+ *   list_visual_assets                get_brand_kit sections=["visual_assets"]
+ *   list_review_sites                 get_brand_kit sections=["reviews"]
  *
  * Every write runs the gates the 2.x writes run, in the same order: section
  * scope, kit membership, MCP write permission, confirmation, audit fields.
@@ -21,6 +23,7 @@ import type { ToolErrorCode } from "../../_shared/mcp/tool-errors.ts";
 import { assertBrandKitMcpWriteAllowed, assertMcpWriteConfirmation, validateUuidParam } from "../validation.ts";
 import { assertBrandKitSectionScope } from "../scope-gate.ts";
 import { requireBrandKitReadAccess, jsonContent } from "./access-helpers.ts";
+import { listReviewSites } from "./section-read-handlers.ts";
 import { recordAuditFields } from "../audit.ts";
 import { verifyBrandKitAccess } from "../brand-access.ts";
 import { requireCompetitorConfirmation } from "../competitor-validation.ts";
@@ -275,6 +278,7 @@ async function insertQuote(
 }
 
 export const v3NewHandlers: Record<string, ToolHandler> = {
+  list_review_sites: listReviewSites,
   /**
    * A quote an assistant read somewhere, checked by the server against the
    * source it cites ([4.1], customer-evidence decision log in tasks/). The server

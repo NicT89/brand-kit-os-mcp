@@ -25,8 +25,10 @@ import {
   resolveEra,
   sessionIdForRequest,
   shapeModernResult,
+  shouldLogRequest,
   sortByName,
   STATIC_LIST_TTL_MS,
+  UNLOGGED_ON_SUCCESS_METHODS,
   UNSUPPORTED_PROTOCOL_VERSION,
 } from "./protocol.ts";
 import { LISTED_TOOLS } from "./tools-list.ts";
@@ -390,3 +392,28 @@ Deno.test("Origin: index.ts logs it through protocolLogNote and never refuses a 
   const uses = src.split("requestOrigin").length - 1;
   assertEquals(uses, 4, "requestOrigin is declared once and used only for logging");
 });
+
+Deno.test("request log: successful connection housekeeping is not logged", () => {
+  for (const method of ["initialize", "ping", "server/discover", "tools/list", "prompts/list", "resources/list", "resources/templates/list", "notifications/initialized", "notifications/cancelled"]) {
+    assertEquals(shouldLogRequest(method, "success"), false, method);
+  }
+});
+
+Deno.test("request log: work, failures and unknown methods are still logged", () => {
+  for (const method of ["tools/call", "resources/read", "prompts/get", "logging/setLevel", "unknown"]) {
+    assertEquals(shouldLogRequest(method, "success"), true, method);
+  }
+  for (const status of ["error", "rate_limited"]) {
+    assertEquals(shouldLogRequest("tools/list", status), true, status);
+    assertEquals(shouldLogRequest("notifications/initialized", status), true, status);
+  }
+  assertEquals(shouldLogRequest(undefined, "success"), true);
+});
+
+Deno.test("request log: every unlogged method is one the server answers", () => {
+  // A typo here would silently keep logging the method it meant to skip.
+  for (const method of UNLOGGED_ON_SUCCESS_METHODS) {
+    assert(method === "initialize" || method === "ping" || MODERN_METHODS.has(method), method);
+  }
+});
+

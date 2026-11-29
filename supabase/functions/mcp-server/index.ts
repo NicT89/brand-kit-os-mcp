@@ -23,6 +23,7 @@ import {
   resolveEra,
   sessionIdForRequest,
   shapeModernResult,
+  shouldLogRequest,
   SUBSCRIPTION_REQUIRED_MODERN,
 } from "./protocol.ts";
 import { isToolAllowedForTier } from "./tier-gate.ts";
@@ -450,6 +451,9 @@ Deno.serve(async (req) => {
   // Now we write a single terminal row and don't block the HTTP response on it.
   function logRequest(status: string, errorMessage?: string, errorCode?: string) {
     if (!supabaseAdmin || !userId) return;
+    // Successful connection housekeeping (initialize, */list, server/discover,
+    // notifications) is not logged; see shouldLogRequest in protocol.ts.
+    if (!shouldLogRequest(method, status)) return;
     const payload: Record<string, any> = {
       user_id: userId,
       api_key_id: apiKeyId,

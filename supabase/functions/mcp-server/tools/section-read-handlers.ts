@@ -7,7 +7,26 @@ import { describeToneDimensions, resolveExpressionTone } from "../../_shared/ton
 import { attachAssociations } from "../../_shared/object-associations.ts";
 import { attachPersonaEvidenceForRead } from "../../_shared/persona-evidence-rules.ts";
 import { jsonContent, requireBrandKitReadAccess } from "./access-helpers.ts";
+import { compactReview, REVIEW_READ_COLUMNS } from "./review-compact.ts";
 import type { ToolHandler } from "./types.ts";
+
+const REVIEWS_PER_SITE_DEFAULT = 20;
+const REVIEWS_PER_SITE_MAX = 100;
+
+/**
+ * Company-profile columns an agent can read. Everything a scrape stores about
+ * a company page except the raw response and storage paths
+ * (D-20261105-0579; before alpha.28 only 17 of these came back). Personal
+ * profiles are never returned, so person-only fields (skills, experiences,
+ * recommendations) stay out.
+ */
+export const SOCIAL_PROFILE_READ_COLUMNS = [
+  "id, platform, profile_type, profile_url, status, data_source, full_name, username, headline, tagline, about, biography",
+  "job_title, company_name, company_website, external_url, external_urls, industry, business_category, category, specialities",
+  "headquarters, locations, founded_year, employee_count, employee_count_range, similar_organizations",
+  "followers, following_count, follows_count, connections, posts_count, likes_count, video_count, subscriber_count, view_count",
+  "verified, is_business_account, is_private, profile_image_url, logo_url, banner_url, cover_photo_url, created_at, updated_at",
+].join(", ");
 
 
 /**
@@ -234,6 +253,13 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
     return jsonContent((data || []).map((item: any) => filterFields({ ...summarizeRawScrape(item), outcomes: outcomesFor(item.id) }, ctx.args.fields)));
   },
 
+  /**
+   * Review sites (G2, Capterra, Gartner, TrustRadius, Trustpilot...) for the
+   * brand and its competitors, each with its stored reviews nested. 3.0
+   * section `reviews` (D-20261105-0579). The raw scrape blob and the scrape
+   * internals stay out; review text, rating and the reviewer's role and
+   * company are what an agent needs for positioning and quotes.
+   */
   get_brand_kit_social_profiles: async (ctx) => {
     const { brand_kit_id } = ctx.args;
     const gate = await requireBrandKitReadAccess(brand_kit_id as string, ctx.userId, ctx.supabaseAdmin);
@@ -241,7 +267,7 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
     const { data, error } = await ctx.supabaseAdmin
       .from("social_profiles")
       .select(
-        "id, platform, profile_type, profile_url, status, full_name, headline, about, biography, job_title, company_name, followers, following_count, is_business_account, profile_image_url, business_category, created_at",
+        SOCIAL_PROFILE_READ_COLUMNS,
       )
       .eq("brand_kit_id", brand_kit_id)
       // Personal accounts are not tied to brand kits; only company profiles are read.
@@ -310,4 +336,67 @@ export const sectionReadHandlers: Record<string, ToolHandler> = {
       },
     });
   },
+};
+
+const REVIEW_SITE_OUT_COLUMNS = ["id", "platform", "display_name", "profile_url", "competitor_id", "aggregate_rating", "review_count", "scrape_status", "last_scraped_at", "created_at"];
+
+/**
+ * Review sites (G2, Capterra, ...) for the brand and its competitors, with
+ * their stored reviews. Reachable only through get_brand_kit sections:
+ * ["reviews"] (D-20261105-0579); it has no 2.x tool of its own.
+ */
+export const listReviewSites: ToolHandler = async (ctx) => {
+  const { brand_kit_id } = ctx.args;
+  const gate = await requireBrandKitReadAccess(brand_kit_id as string, ctx.userId, ctx.supabaseAdmin);
+  if (gate) return gate;
+  const competitorFilter = typeof ctx.args.competitor_id === "string" ? ctx.args.competitor_id : null;
+  const platformFilter = typeof ctx.args.platform === "string" ? ctx.args.platform.toLowerCase() : null;
+  const limitRaw = typeof ctx.args.limit === "number" ? ctx.args.limit : REVIEWS_PER_SITE_DEFAULT;
+  const perSite = Math.min(Math.max(Math.trunc(limitRaw), 0), REVIEWS_PER_SITE_MAX);
+
+  const { data: siteRows, error } = await ctx.supabaseAdmin
+    .from("brand_kit_review_sites")
+    .select(["brand_kit_id", ...REVIEW_SITE_OUT_COLUMNS].join(", "))
+    .eq("brand_kit_id", brand_kit_id);
+  if (error) return toolError(`Database error: ${error.message}`, { code: "db_error", retryable: true });
+  // Filter here as well as in SQL: "own" means the brand's own sites (no competitor).
+  const sites = ((siteRows ?? []) as Array<Record<string, unknown>>).filter((s) =>
+    s.brand_kit_id === brand_kit_id
+    && (competitorFilter === null || (competitorFilter === "own" ? s.competitor_id == null : s.competitor_id === competitorFilter))
+    && (platformFilter === null || String(s.platform ?? "").toLowerCase() === platformFilter)
+  );
+
+  const competitorIds = [...new Set(sites.map((s) => s.competitor_id).filter((v): v is string => typeof v === "string"))];
+  const { data: competitorRows } = competitorIds.length
+    ? await ctx.supabaseAdmin.from("brand_kit_competitors").select("id, name").in("id", competitorIds)
+    : { data: [] };
+  const competitorName = new Map(((competitorRows ?? []) as Array<{ id: string; name: string | null }>).map((c) => [c.id, c.name]));
+
+  const siteIds = new Set(sites.map((s) => s.id as string));
+  const { data: reviewRows, error: reviewError } = siteIds.size && perSite > 0
+    ? await ctx.supabaseAdmin
+      .from("brand_kit_review_site_reviews")
+      .select(["review_site_id", ...REVIEW_READ_COLUMNS].join(", "))
+      .in("review_site_id", [...siteIds])
+      .order("review_date", { ascending: false, nullsFirst: false })
+    : { data: [], error: null };
+  if (reviewError) return toolError(`Database error: ${reviewError.message}`, { code: "db_error", retryable: true });
+  const reviews = ((reviewRows ?? []) as Array<Record<string, unknown>>).filter((r) => siteIds.has(r.review_site_id as string));
+
+  const out = sites.map((s) => {
+    const own = reviews.filter((r) => r.review_site_id === s.id);
+    // Project explicitly: the raw scrape payload and storage path never leave the server.
+    const site = Object.fromEntries(REVIEW_SITE_OUT_COLUMNS.map((c) => [c, s[c] ?? null]));
+    return {
+      ...site,
+      competitor_name: typeof s.competitor_id === "string" ? competitorName.get(s.competitor_id) ?? null : null,
+      reviews_stored: own.length,
+      reviews: own.slice(0, perSite).map(compactReview),
+    };
+  });
+  return jsonContent({
+    sites: out,
+    reviews_per_site: perSite,
+    note: "competitor_id null is the brand's own listing. Review keys with no value are left out. reviews_stored can exceed the reviews returned; raise filter.limit (max 100) for more.",
+  });
 };

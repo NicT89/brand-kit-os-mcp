@@ -17,6 +17,7 @@ import { creditsForSocialScrape } from "../../_shared/social-actors.ts";
 
 const SUPPORTED_PLATFORMS = ["instagram", "linkedin", "facebook", "tiktok", "youtube", "twitter"];
 const MAX_POSTS_PER_RUN = 200;
+const MAX_COMMENTS_PER_POST = 20;
 const MAX_POSTS_PER_PAGE = 100;
 
 function jsonResult(payload: unknown) {
@@ -150,7 +151,7 @@ export const socialHandlers: Record<string, ToolHandler> = {
 
     let query = supabaseAdmin
       .from("social_posts")
-      .select("id, platform, profile_type, external_id, post_url, posted_at, caption, post_type, hashtags, mentions, metrics")
+      .select("id, platform, profile_type, external_id, post_url, posted_at, caption, post_type, hashtags, mentions, metrics, comments_count, comments, media_paths")
       .eq("brand_kit_id", brandKitId)
       .order("posted_at", { ascending: false, nullsFirst: false })
       .limit(limit);
@@ -166,6 +167,16 @@ export const socialHandlers: Record<string, ToolHandler> = {
     const { data, error } = await query;
     if (error) return toolError(error.message, { code: "internal_error", retryable: true });
 
-    return jsonResult({ count: (data ?? []).length, posts: data ?? [] });
+    // Comments ride on each post (D-20261105-0579), capped so one viral post
+    // cannot flood the response; comments_count says how many were stored.
+    const posts = ((data ?? []) as Array<Record<string, unknown>>).map((p) => {
+      const comments = Array.isArray(p.comments) ? p.comments : [];
+      return {
+        ...p,
+        comments_count: typeof p.comments_count === "number" ? p.comments_count : comments.length,
+        comments: comments.slice(0, MAX_COMMENTS_PER_POST),
+      };
+    });
+    return jsonResult({ count: posts.length, posts });
   },
 };

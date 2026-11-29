@@ -7,6 +7,68 @@ from the Brand Kit OS monorepo (see [`MIRROR.md`](./MIRROR.md)).
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0-alpha.30] (unreleased)
+
+Ships together with 3.0.0-alpha.2 to alpha.29 below.
+
+### Changed
+
+- **Reviews carry all their metadata, compactly.** `get_brand_kit`
+  `sections: ["reviews"]` now returns, per review, everything the review site
+  provided: date, rating and scale, pros and cons, the reviewer's name, job
+  title, company, industry, company size and verification, the product,
+  time used, sub-ratings (ease of use, support, value for money,
+  functionality), recommendation score, whether it was incentivized, how it
+  was sourced, products switched from, alternatives considered and the
+  reasons. Most of this was stored but not returned; the job title was
+  missing on most reviews.
+- **Breaking for review readers:** keys with no value are left out, the
+  reviewer fields move under `reviewer` (`name`, `job_title`, `company`, ...),
+  `review_date` is now `date` and `review_url` is now `url`.
+
+## [3.0.0-alpha.29] (unreleased)
+
+Ships together with 3.0.0-alpha.2 to alpha.28 below.
+
+### Changed
+
+- **Connection checks are no longer logged.** A successful `initialize`,
+  `ping`, `server/discover`, `tools/list`, `prompts/list`, `resources/list`,
+  `resources/templates/list` or notification no longer writes a request log
+  row. These were about three quarters of all rows, mostly clients
+  reconnecting, and they inflated the "Account-level" request count in
+  Settings. A failed call to any of these methods is still logged, and every
+  tool call, resource read and prompt fetch is logged as before.
+
+No tool was added, removed or renamed, and no tool input or output changed.
+
+## [3.0.0-alpha.28] (unreleased)
+
+Ships together with 3.0.0-alpha.2 to alpha.27 below.
+
+### Added
+
+- **Agents can read a kit's reviews.** `get_brand_kit` takes
+  `sections: ["reviews"]`: every review site stored for the brand and its
+  competitors (G2, Capterra, Gartner and others), with the aggregate rating,
+  review count and the reviews themselves (title, text, rating, reviewer name,
+  role and company, date). `filter.competitor_id` narrows to one competitor, or
+  `"own"` for the brand's own listings; `platform` narrows to one site;
+  `filter.limit` sets reviews per site (default 20, max 100). Each site reports
+  `reviews_stored`, so a capped list is never mistaken for the whole set.
+- **Social posts carry their comments and media.** `get_source_content`
+  `source: "social_posts"` returns up to 20 stored comments per post, the
+  stored comment count, and the storage paths of the post's images.
+
+### Changed
+
+- **Social profiles return the company detail.** `sections: ["social_profiles"]`
+  now includes the tagline, industry, headquarters, locations, company size,
+  founding year, website and specialities captured by the scrape, not only the
+  bio and audience counts. `sections: ["all"]` reads company profiles only,
+  the same as `social_profiles`; personal profiles were never meant to be part
+  of a brand kit read.
+
 ## [3.0.0-alpha.27] (unreleased)
 
 Ships together with 3.0.0-alpha.2 to alpha.26 below.
@@ -1410,7 +1472,7 @@ No tool was added, removed or renamed, and no input or output shape changed.
   and `generate_company_icp`. Each is scoped, credit-metered and follows the
   `dry_run` → `confirm` contract.
 
-## [3.0.0-alpha.27]
+## [3.0.0-alpha.30]
 
 - Current published server release. Exposes 36 tools over the remote endpoint
   `https://www.brandkitos.com/mcp` (MCP protocol `2024-11-05`), with OAuth 2.0 and scoped API-key auth.

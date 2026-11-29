@@ -78,7 +78,14 @@ export const GET_BRAND_KIT_SECTIONS: Record<string, SectionSpec> = {
   competitors: { holds: "tracked competitors with positioning, visual identity, source, products they meet and win/loss outcomes", route: withFields("get_brand_kit_competitors") },
   customers: { holds: "real customer companies with why they bought and evidence", route: withFields("get_brand_kit_customers") },
   company_icps: { holds: "ideal company profiles (archetypes, not named accounts)", route: withFields("get_brand_kit_company_icps") },
-  social_profiles: { holds: "linked social profiles with bios and follower counts", route: plain("get_brand_kit_social_profiles") },
+  social_profiles: { holds: "linked company social profiles: bio, tagline, industry, headquarters, size, founded, website and audience counts", route: plain("get_brand_kit_social_profiles") },
+  reviews: {
+    holds: "review sites (G2, Capterra, Gartner, TrustRadius...) for the brand and its competitors, with rating, review count and the reviews; filter: competitor_id (or \"own\"), limit (reviews per site, default 20, max 100); platform narrows to one site",
+    route: (i) => ({
+      tool: "list_review_sites",
+      args: { brand_kit_id: i.brand_kit_id, ...(i.platform ? { platform: i.platform } : {}), ...pick(i.filter, ["competitor_id", "limit"]) },
+    }),
+  },
   logo_assets: { holds: "logo and visual asset metadata; pass ids for full rows", route: plain("list_logo_assets") },
   visual_assets: {
     holds: "Visual Assets library (images, video, audio) with URLs and metadata; filter: media, asset_type, tags, limit; pass ids for full rows with ai_analysis and the generation record (prompt, structure, model) of AI-generated assets",
@@ -114,7 +121,7 @@ export const GET_BRAND_KIT_SECTIONS: Record<string, SectionSpec> = {
 };
 
 export const GET_BRAND_KIT_SECTION_KEYS = Object.keys(GET_BRAND_KIT_SECTIONS);
-export const GET_BRAND_KIT_FILTER_KEYS = ["category", "platform_context", "tags", "company_profile_id", "include_proposed", "persona_id", "status", "limit", "media", "asset_type"];
+export const GET_BRAND_KIT_FILTER_KEYS = ["category", "platform_context", "tags", "company_profile_id", "include_proposed", "persona_id", "status", "limit", "media", "asset_type", "competitor_id"];
 /** Sections that take ids (full rows for those asset ids). One per call, so an id is never ambiguous. */
 export const ID_SECTIONS = ["logo_assets", "visual_assets"] as const;
 export const MAX_LOGO_IDS = 20;

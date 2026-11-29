@@ -203,6 +203,21 @@ export function pathBelongsTo(path: string, brandKitId: string, userId: string):
   return path.startsWith(`${brandKitId}/${userId}/`) && path.split("/").length === 4;
 }
 
+/**
+ * The largest single file storage accepts: 2 GB (Nic, 2026-10-27). Storage
+ * itself enforces this, but only mid-transfer, after the bytes are on the
+ * wire. Checking it before an upload slot is handed out gives the app and MCP
+ * a clear refusal up front, and makes the public "up to 2 GB per file" true.
+ */
+export const VISUAL_ASSET_MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+
+export const FILE_TOO_LARGE_MESSAGE =
+  "Files can be up to 2 GB each. To upload a larger file, ask for a larger file size limit.";
+
+export function checkFileSize(sizeBytes: number): { ok: boolean; message?: string } {
+  return sizeBytes <= VISUAL_ASSET_MAX_FILE_BYTES ? { ok: true } : { ok: false, message: FILE_TOO_LARGE_MESSAGE };
+}
+
 export interface QuotaCheck {
   ok: boolean;
   scope?: "kit" | "account";
