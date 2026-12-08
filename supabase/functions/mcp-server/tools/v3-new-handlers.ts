@@ -158,6 +158,7 @@ const UPLOAD_ERRORS: Record<string, { code: ToolErrorCode; recovery: string }> =
   already_finalized: { code: "validation_error", recovery: "The asset is saved. Archive it with archive_records to remove it." },
   forbidden: { code: "access_denied", recovery: "Use the path create_upload_url returned for this brand kit." },
   not_found: { code: "not_found", recovery: "Check brand_kit_id with list_brand_kits." },
+  file_too_large: { code: "file_too_large", recovery: "Visual assets can be up to 2 GB each. Compress or trim the file, or ask for a larger file size limit." },
 };
 
 /** Maps a shared upload step's result to a tool result. */
