@@ -7,6 +7,31 @@ from the Brand Kit OS monorepo (see [`MIRROR.md`](./MIRROR.md)).
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0]
+
+The first stable 3.0 release. It ships everything in 3.0.0-alpha.1 to alpha.30
+below; the 3.0 series has run in production since 2026-10-27. From here,
+versions follow plain semantic versioning: removing or renaming a tool, or a
+breaking change to a tool's inputs or output, is a new major version.
+
+### Fixed
+
+- **`reviews_stored` counts what is stored, whatever `filter.limit` is.**
+  With `filter.limit: 0`, `get_brand_kit` `sections: ["reviews"]` reported
+  `reviews_stored: 0` for every site, because it counted the reviews it read
+  and it read none. The server now counts each site's stored reviews on their
+  own.
+- **One site's reviews no longer crowd out another's.** One query read the
+  reviews of every selected site, newest first, and the server's row limit cut
+  off the oldest, so a site with older reviews could come back empty. The server
+  now reads each site separately, up to `filter.limit` reviews, and no longer
+  reads every stored review to return a few.
+- **Visual assets over 2 GB fail with `file_too_large`.** `manage_visual_asset`
+  `create_upload_url` refused them with the generic `validation_error` and no
+  next step. It now returns `file_too_large`, with the 2 GB limit and what to do.
+
+The release adds, removes and renames no tools, and changes no tool inputs.
+
 ## [3.0.0-alpha.30] (unreleased)
 
 Ships together with 3.0.0-alpha.2 to alpha.29 below.
@@ -1472,7 +1497,7 @@ No tool was added, removed or renamed, and no input or output shape changed.
   and `generate_company_icp`. Each is scoped, credit-metered and follows the
   `dry_run` → `confirm` contract.
 
-## [3.0.0-alpha.30]
+## [3.0.0]
 
 - Current published server release. Exposes 36 tools over the remote endpoint
   `https://www.brandkitos.com/mcp` (MCP protocol `2024-11-05`), with OAuth 2.0 and scoped API-key auth.

@@ -90,6 +90,8 @@ export function compactReview(row: Row): Row {
       verified: reviewer.verified,
       validated: pd.validatedReviewer,
       current_user: pd.verifiedCurrentUser,
+      // Shown only when true, unlike the flags above. Only Capterra sends it, and false sits next to verified: true on
+      // most of those rows (63 of 83 on 2026-11-29), where it would read as "unverified".
       verified_linkedin: pd.verifiedLinkedIn || undefined,
     },
     product: extra.productName,

@@ -372,25 +372,39 @@ export const listReviewSites: ToolHandler = async (ctx) => {
     : { data: [] };
   const competitorName = new Map(((competitorRows ?? []) as Array<{ id: string; name: string | null }>).map((c) => [c.id, c.name]));
 
-  const siteIds = new Set(sites.map((s) => s.id as string));
-  const { data: reviewRows, error: reviewError } = siteIds.size && perSite > 0
-    ? await ctx.supabaseAdmin
-      .from("brand_kit_review_site_reviews")
-      .select(["review_site_id", ...REVIEW_READ_COLUMNS].join(", "))
-      .in("review_site_id", [...siteIds])
-      .order("review_date", { ascending: false, nullsFirst: false })
-    : { data: [], error: null };
-  if (reviewError) return toolError(`Database error: ${reviewError.message}`, { code: "db_error", retryable: true });
-  const reviews = ((reviewRows ?? []) as Array<Record<string, unknown>>).filter((r) => siteIds.has(r.review_site_id as string));
+  // One bounded read and one exact count per site. A single read across all sites ran into the server's row cap
+  // (PostgREST max-rows), which could drop one site's reviews for another's, and it fetched every stored review to
+  // return perSite of them. Counting separately also keeps reviews_stored right at limit 0, where no rows are read.
+  const perSiteReads = await Promise.all(sites.map(async (s) => {
+    const [rows, stored] = await Promise.all([
+      perSite > 0
+        ? ctx.supabaseAdmin
+          .from("brand_kit_review_site_reviews")
+          .select(["review_site_id", ...REVIEW_READ_COLUMNS].join(", "))
+          .eq("review_site_id", s.id)
+          .order("review_date", { ascending: false, nullsFirst: false })
+          .limit(perSite)
+        : Promise.resolve({ data: [], error: null }),
+      ctx.supabaseAdmin
+        .from("brand_kit_review_site_reviews")
+        .select("id", { count: "exact", head: true })
+        .eq("review_site_id", s.id),
+    ]);
+    return { rows, stored };
+  }));
+  const readError = perSiteReads.map((r) => r.rows.error ?? r.stored.error).find(Boolean);
+  if (readError) return toolError(`Database error: ${readError.message}`, { code: "db_error", retryable: true });
 
-  const out = sites.map((s) => {
-    const own = reviews.filter((r) => r.review_site_id === s.id);
+  const out = sites.map((s, i) => {
+    const { rows, stored } = perSiteReads[i];
+    // Filter here as well as in SQL, as for the sites above.
+    const own = ((rows.data ?? []) as Array<Record<string, unknown>>).filter((r) => r.review_site_id === s.id);
     // Project explicitly: the raw scrape payload and storage path never leave the server.
     const site = Object.fromEntries(REVIEW_SITE_OUT_COLUMNS.map((c) => [c, s[c] ?? null]));
     return {
       ...site,
       competitor_name: typeof s.competitor_id === "string" ? competitorName.get(s.competitor_id) ?? null : null,
-      reviews_stored: own.length,
+      reviews_stored: stored.count ?? own.length,
       reviews: own.slice(0, perSite).map(compactReview),
     };
   });

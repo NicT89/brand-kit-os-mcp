@@ -273,7 +273,12 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, PROTOCOL_VE
 //         switching and alternatives), read from `extra` where the columns
 //         are empty, and leaves out empty keys (tools/review-compact.ts).
 //         Each review's shape changes: reviewer fields nest under `reviewer`.
-export const SERVER_VERSION = "3.0.0-alpha.30";
+// 3.0.0: the 3.0 series leaves pre-release (its rollout, D-20261021-01, closed
+//         2026-10-27). reviews_stored counts each site's stored reviews at any
+//         filter.limit; each site's reviews are read on their own, so the
+//         server's row cap can no longer drop one site's for another's; and a
+//         visual asset over 2 GB fails with file_too_large, not validation_error.
+export const SERVER_VERSION = "3.0.0";
 
 export const AI_GATEWAY_TIMEOUT_MS = 60_000;
 export const TOOL_CALL_TIMEOUT_MS = 90_000;
