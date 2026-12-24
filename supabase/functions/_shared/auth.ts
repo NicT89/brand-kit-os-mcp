@@ -8,7 +8,7 @@
  * - Input sanitization
  */
 
-import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.87.1";
+import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2.110.2";
 
 // ========== TYPES ==========
 

@@ -15,7 +15,7 @@
  * rides on. Before migration 20261105100000 is applied the overrides table
  * does not exist; every kit then reads as having switched nothing off.
  */
-import type { SupabaseClient } from "npm:@supabase/supabase-js@2.87.1";
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2.110.2";
 import type { AntiSlopRules } from "./anti-slop-check.ts";
 import { mergeAntiSlopRules, ruleCount, rulesFromLegacyGovernance, rulesFromRows } from "./anti-slop-rules.ts";
 import {

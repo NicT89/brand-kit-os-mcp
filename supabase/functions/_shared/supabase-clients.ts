@@ -2,7 +2,7 @@
  * Shared Supabase client factories for edge functions.
  */
 
-import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.87.1";
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.110.2";
 
 export interface SupabaseEnv {
   url: string;

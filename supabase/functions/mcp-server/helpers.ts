@@ -1,3 +1,5 @@
+import { refundTokens as sharedRefundTokens } from "../_shared/rate-limit.ts";
+
 export function filterFields(data: unknown, rawFields?: unknown): unknown {
   const fields = Array.isArray(rawFields)
     ? rawFields.filter((f): f is string => typeof f === "string")
@@ -118,6 +120,12 @@ export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promis
   });
 }
 
+/**
+ * Give back credits a tool charged but could not deliver. Delegates to the
+ * shared atomic refund (refund_tokens RPC), which also writes a ledger row
+ * that the old read-then-write version never managed: it inserted
+ * transaction_type 'refund', a value the enum lacked until 2026-12-14.
+ */
 export async function refundTokens(
   supabaseAdmin: any,
   userId: string,
@@ -125,30 +133,17 @@ export async function refundTokens(
   reason: string,
   brandKitId?: string,
 ): Promise<void> {
-  try {
-    const { data: subscription } = await supabaseAdmin
-      .from("user_subscriptions")
-      .select("tokens_balance, tokens_used_this_period")
-      .eq("user_id", userId)
+  // Refund whoever was charged. checkAndDeductTokens bills the kit's owner,
+  // not the acting user, so a team member's failed call must credit the
+  // owner back; until 2026-12-14 it credited the team member instead.
+  let billedUserId = userId;
+  if (brandKitId) {
+    const { data: kit } = await supabaseAdmin
+      .from("brand_kits")
+      .select("user_id")
+      .eq("id", brandKitId)
       .maybeSingle();
-    if (!subscription) return;
-    const newBalance = (subscription.tokens_balance ?? 0) + amount;
-    const newUsed = Math.max(0, (subscription.tokens_used_this_period ?? 0) - amount);
-    await supabaseAdmin
-      .from("user_subscriptions")
-      .update({ tokens_balance: newBalance, tokens_used_this_period: newUsed })
-      .eq("user_id", userId);
-    await supabaseAdmin.from("token_transactions").insert({
-      user_id: userId,
-      transaction_type: "refund",
-      tokens_amount: amount,
-      tokens_balance_after: newBalance,
-      description: `Refund: ${reason}`,
-      function_name: reason,
-      brand_kit_id: brandKitId || null,
-      metadata: { refund: true, reason },
-    });
-  } catch (err) {
-    console.error("Failed to refund tokens:", err);
+    if (kit?.user_id) billedUserId = kit.user_id;
   }
+  await sharedRefundTokens(supabaseAdmin, billedUserId, amount, reason, brandKitId ?? null, reason);
 }

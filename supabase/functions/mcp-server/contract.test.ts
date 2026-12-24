@@ -1118,6 +1118,14 @@ Deno.test("get_brand_context_for_agent renders personality traits as pairs, not 
 
 function createGenerateAudiencePersonaSupabase(opts: { personalityTraits: unknown }) {
   return {
+    // Credits are charged and refunded through atomic RPCs (2026-12-14).
+    rpc(fn: string) {
+      if (fn === "spend_tokens") {
+        return Promise.resolve({ data: [{ allowed: true, subscription_found: true, balance: 99 }], error: null });
+      }
+      if (fn === "refund_tokens") return Promise.resolve({ data: 100, error: null });
+      return Promise.resolve({ data: null, error: { message: `unexpected rpc ${fn}` } });
+    },
     from(table: string) {
       const state = { table, columns: "", mode: "" as "" | "update" | "insert" };
       const builder = {

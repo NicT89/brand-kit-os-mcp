@@ -7,6 +7,37 @@ from the Brand Kit OS monorepo (see [`MIRROR.md`](./MIRROR.md)).
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.3]
+
+### Changed
+
+- **Write tools now say they change data.** Every tool that saves to a brand kit
+  advertised `destructiveHint: false`, so an MCP client could treat an edit like a
+  read and skip asking the user first. The 24 write tools now advertise
+  `destructiveHint: true`, and a client may ask before each call. The 12 read tools
+  keep `readOnlyHint: true`. No tool changes its inputs or what it does.
+
+## [3.0.2]
+
+### Changed
+
+- Internal: the shared credit module gained a helper used by in-app features.
+  No MCP tool behaves differently.
+
+## [3.0.1]
+
+### Fixed
+
+- **Concurrent calls can no longer overspend credits.** Credit-spending tools
+  charged by reading the balance and writing `balance - cost` back, so two calls
+  at the same moment could both pass the balance check and one charge was lost.
+  The check, the debit and the ledger entry now happen in one database
+  statement.
+- **Refunds go to the account that was charged.** A tool that failed after
+  charging refunded the caller, but a brand kit's work is billed to the kit's
+  owner, so a team member's failed call credited the team member. Refunds now
+  also appear in the billing history, which they never did before.
+
 ## [3.0.0]
 
 The first stable 3.0 release. It ships everything in 3.0.0-alpha.1 to alpha.30
@@ -1497,10 +1528,7 @@ No tool was added, removed or renamed, and no input or output shape changed.
   and `generate_company_icp`. Each is scoped, credit-metered and follows the
   `dry_run` → `confirm` contract.
 
-## [3.0.0]
+---
 
-- Current published server release. Exposes 36 tools over the remote endpoint
-  `https://www.brandkitos.com/mcp` (MCP protocol `2024-11-05`), with OAuth 2.0 and scoped API-key auth.
-
-> Earlier history lived in the monorepo prior to this repository being published. Future
-> releases will each get their own entry here as the mirror is re-published.
+Versions before 1.6.0 predate this repository. Their history stays in the Brand Kit OS
+monorepo.

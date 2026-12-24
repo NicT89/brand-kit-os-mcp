@@ -278,7 +278,13 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, PROTOCOL_VE
 //         filter.limit; each site's reviews are read on their own, so the
 //         server's row cap can no longer drop one site's for another's; and a
 //         visual asset over 2 GB fails with file_too_large, not validation_error.
-export const SERVER_VERSION = "3.0.0";
+// 3.0.1 (2026-12-14): credits are charged and refunded atomically; refunds
+// credit the kit owner who was charged, not the acting team member.
+// 3.0.2 (2026-12-17): shared rate-limit module gains spendTokens for post-work
+// charges; no MCP tool behaviour changes.
+// 3.0.3 (2026-12-23): the 24 write tools advertise destructiveHint: true, as the
+// Claude directory review criteria require for tools that modify data.
+export const SERVER_VERSION = "3.0.3";
 
 export const AI_GATEWAY_TIMEOUT_MS = 60_000;
 export const TOOL_CALL_TIMEOUT_MS = 90_000;
@@ -296,17 +302,24 @@ export const readOnlyAnnotation = {
   openWorldHint: false,
 };
 
+/**
+ * Every write. destructiveHint is true because these tools change stored data
+ * (an update overwrites fields), and the Claude directory review criteria require
+ * "destructiveHint: true for tools that modify or delete data" (D-20261219-8667).
+ * Clients may ask the user before each call, which matches the dry_run then
+ * confirm flow. The server classifies writes from readOnlyHint, not from this.
+ */
 export const writeAnnotation = {
   readOnlyHint: false,
-  destructiveHint: false,
+  destructiveHint: true,
   idempotentHint: false,
   openWorldHint: false,
 };
 
 /**
  * Hard deletes. destructiveHint tells clients this cannot be undone, so they
- * can ask before running it; writeAnnotation said false, which put a delete on
- * the same footing as an edit (D-20261016-09).
+ * can ask before running it; writeAnnotation said false until 3.0.3, which put a
+ * delete on the same footing as an edit (D-20261016-09).
  */
 export const deleteAnnotation = {
   readOnlyHint: false,

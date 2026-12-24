@@ -15,7 +15,7 @@ export function normalizeProductUrls(raw: unknown): ProductUrlInput[] {
   if (rows.filter(r=>r.is_primary).length > 1) throw new Error('Only one primary URL is allowed');
   return rows;
 }
-export async function writeProductUrls(client: import('npm:@supabase/supabase-js@2').SupabaseClient, kitId:string,productId:string,rows:ProductUrlInput[],remove:string[]=[]):Promise<void> {
+export async function writeProductUrls(client: import('npm:@supabase/supabase-js@2.110.2').SupabaseClient, kitId:string,productId:string,rows:ProductUrlInput[],remove:string[]=[]):Promise<void> {
  if(remove.length){const r=await client.from('brand_kit_product_urls').delete().eq('brand_kit_id',kitId).eq('product_id',productId).in('url',remove);if(r.error)throw r.error;}
  if(rows.some(r=>r.is_primary)){const r=await client.from('brand_kit_product_urls').update({is_primary:false}).eq('brand_kit_id',kitId).eq('product_id',productId);if(r.error)throw r.error;}
  if(rows.length){const r=await client.from('brand_kit_product_urls').upsert(rows.map(row=>({...row,brand_kit_id:kitId,product_id:productId})),{onConflict:'product_id,url'});if(r.error)throw r.error;}
