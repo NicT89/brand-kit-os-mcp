@@ -7,7 +7,7 @@
  * falling back to whatever scrape text is already stored.
  */
 
-import type { SupabaseClient } from "npm:@supabase/supabase-js@2.87.1";
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2.110.2";
 import { extractStoryLinks } from "./customer-testimonials.ts";
 import { mainContent, pdfLinks } from "./customer-evidence-gate.ts";
 import type { AttachedTarget } from "./customer-attached-files.ts";
